@@ -81,7 +81,7 @@ You can delete `build/` to start completely fresh.
 
 ## Credits
 
-- **The map rip:** the `big*.glb` chunks come from a tool that extracts The Getaway's city from the PS2 game (the files name it `getaway-tool`). Thanks to its developer, whose work made this project possible.
+- **The map rip:** the `big*.glb` chunks come from getaway-tool by [deanwyns](https://github.com/deanwyns), which extracts The Getaway's city from the PS2 game. Thanks to Dean for the work that made this project possible.
 - **Code:** written by [Claude](https://www.anthropic.com/claude), Anthropic's AI model, in Claude Code, directed and play-tested by mikeysims.
 - **AI upscaling:** [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) by Xintao Wang et al. (BSD-3-Clause), downloaded at build time.
 - **The Getaway** is © Sony Interactive Entertainment, developed by Team Soho. This project isn't affiliated with or endorsed by Sony or BeamNG.
