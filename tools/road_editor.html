@@ -1,0 +1,979 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI road editor</title>
+<style>
+  :root {
+    --bg: #15181d; --panel: #1e2229; --line: #2f3540; --text: #e3e6ea; --muted: #8d95a1;
+    --accent: #5aa9ff; --warn: #ffb02e; --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+  #app { display: flex; height: 100%; }
+  #side { width: 290px; flex: none; background: var(--panel); border-right: 1px solid var(--line);
+    overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+  #wrap { flex: 1; position: relative; min-width: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  h1 { font-size: 15px; margin: 0; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 6px; }
+  section { border-top: 1px solid var(--line); padding-top: 10px; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  button, select { background: #2a3039; color: var(--text); border: 1px solid #3a414d; border-radius: 6px;
+    padding: 5px 9px; font: inherit; cursor: pointer; }
+  button:hover:not(:disabled) { background: #343b46; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.on { background: var(--accent); border-color: var(--accent); color: #08131f; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #08131f; font-weight: 600; }
+  .cls { display: inline-flex; align-items: center; gap: 6px; }
+  .sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  #status { font-size: 12px; color: var(--muted); min-height: 1.4em; }
+  #status.err { color: var(--bad); }
+  #dirty { color: var(--warn); font-weight: 600; }
+  kbd { background: #2a3039; border: 1px solid #3a414d; border-radius: 4px; padding: 0 4px; font: 11px ui-monospace, monospace; }
+  table.keys { border-collapse: collapse; width: 100%; font-size: 12px; }
+  table.keys td { padding: 2px 0; vertical-align: top; }
+  table.keys td:first-child { white-space: nowrap; padding-right: 8px; }
+  label.chk { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  input[type=range] { width: 100%; }
+  #hud { position: absolute; left: 10px; bottom: 8px; font: 11px ui-monospace, monospace; color: #c8ced6;
+    background: rgba(15,18,22,.75); padding: 3px 7px; border-radius: 4px; pointer-events: none; }
+  #tip { position: absolute; right: 10px; top: 10px; background: rgba(15,18,22,.85); padding: 6px 10px;
+    border-radius: 6px; font-size: 12px; pointer-events: none; max-width: 340px; }
+  [hidden] { display: none !important; }
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <div>
+      <h1>AI road editor</h1>
+      <div class="small muted" id="info">Loading…</div>
+    </div>
+    <div class="row">
+      <button class="primary" id="save" title="Ctrl+S">Save</button>
+      <button id="undo" title="Ctrl+Z">Undo</button>
+      <button id="redo" title="Ctrl+Y">Redo</button>
+      <span id="dirty"></span>
+    </div>
+    <div id="status"></div>
+
+    <section>
+      <h2>Tool</h2>
+      <div class="row">
+        <button id="toolSelect" class="on" title="V">Select / move</button>
+        <button id="toolDraw" title="D">Draw road</button>
+      </div>
+    </section>
+
+    <section id="selBox">
+      <h2>Selection <span id="selCount" class="muted"></span></h2>
+      <div class="small muted" style="margin-bottom:6px">Road type (how much the AI prefers it)</div>
+      <div class="row" id="clsBtns"></div>
+      <div class="small muted" style="margin:10px 0 6px">Traffic direction</div>
+      <div class="row">
+        <button id="twoWay" title="O toggles">Two-way</button>
+        <button id="oneWay" title="O toggles">One-way</button>
+        <button id="reverse" title="R">Reverse ⇄</button>
+      </div>
+      <div class="small muted" style="margin:10px 0 6px">Speed limit</div>
+      <select id="speed">
+        <option value="0">Road type default</option>
+        <option value="10">10 mph</option><option value="15">15 mph</option><option value="20">20 mph</option>
+        <option value="30">30 mph</option><option value="40">40 mph</option><option value="50">50 mph</option>
+      </select>
+      <div class="small muted" style="margin:10px 0 2px">Carriageway width: <span id="wVal">–</span></div>
+      <input type="range" id="width" min="4" max="20" step="0.5">
+      <div class="row" style="margin-top:10px">
+        <button id="split" title="S, with the pointer on a point">Split</button>
+        <button id="join" title="J, two roads that meet end to end">Join</button>
+        <button id="check" title="M">Mark checked</button>
+        <button id="del" title="Delete">Delete</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button id="dual" title="C: replace with two narrow one-way carriageways, keeping left">Dual carriageway</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Whole map</h2>
+      <div class="row">
+        <button id="findDual" title="Finds two-way roads drawn down a central reservation and splits them">Find divided roads</button>
+        <button id="narrow" title="Caps one-way roads at 7.5 m wide so the AI and sat-nav keep to their side">Narrow one-way roads</button>
+      </div>
+      <p class="small muted">Both can be undone.</p>
+    </section>
+
+    <section>
+      <h2>Show</h2>
+      <label class="chk"><input type="checkbox" id="showMap" checked> Street map underneath</label>
+      <label class="chk"><input type="checkbox" id="showWidth" checked> Road widths (when zoomed in)</label>
+      <label class="chk"><input type="checkbox" id="dimChecked"> Dim roads marked checked</label>
+      <div class="row small" id="legend" style="margin-top:6px"></div>
+      <div class="small muted" id="progress" style="margin-top:6px"></div>
+    </section>
+
+    <section>
+      <h2>Keys and mouse</h2>
+      <table class="keys">
+        <tr><td>Drag empty map</td><td>Pan (right or middle drag always pans)</td></tr>
+        <tr><td>Wheel</td><td>Zoom at the pointer</td></tr>
+        <tr><td>Click road</td><td>Select; <kbd>Shift</kbd>+click adds</td></tr>
+        <tr><td><kbd>Shift</kbd>+drag</td><td>Box-select roads</td></tr>
+        <tr><td>Drag a point</td><td>Move it; drop on another road to join them</td></tr>
+        <tr><td>Drag a ＋</td><td>Add a bend point in the middle of a segment</td></tr>
+        <tr><td><kbd>Alt</kbd> held</td><td>Drop or place a point without joining the road under it (for bridges and underpasses)</td></tr>
+        <tr><td>Right-click point</td><td>Delete that point</td></tr>
+        <tr><td><kbd>D</kbd></td><td>Draw: click points, <kbd>Enter</kbd> or double-click ends, <kbd>Backspace</kbd> undoes a point. Start or end on a road to connect.</td></tr>
+        <tr><td><kbd>1</kbd>–<kbd>4</kbd></td><td>Road type</td></tr>
+        <tr><td><kbd>O</kbd> / <kbd>R</kbd></td><td>One-way on/off / reverse direction</td></tr>
+        <tr><td><kbd>S</kbd> / <kbd>J</kbd></td><td>Split at the point under the pointer / join two roads</td></tr>
+        <tr><td><kbd>C</kbd></td><td>Turn the selected road into a dual carriageway (two one-way roads, keeping left)</td></tr>
+        <tr><td><kbd>M</kbd></td><td>Mark checked (to track your progress)</td></tr>
+        <tr><td><kbd>F</kbd></td><td>Zoom to the whole map, or to the selection</td></tr>
+        <tr><td><kbd>Esc</kbd></td><td>Cancel drawing / clear selection</td></tr>
+      </table>
+      <p class="small muted">Roads connect only where they meet end to end, so joining onto the middle of a road splits it there. One-way roads run in the direction of their arrows.</p>
+    </section>
+
+    <section>
+      <button id="reset">Start again from the traced network…</button>
+    </section>
+  </aside>
+  <div id="wrap">
+    <canvas id="cv"></canvas>
+    <div id="loading">Loading the road network…</div>
+    <div id="hud"></div>
+    <div id="tip" hidden></div>
+  </div>
+</div>
+<script>
+"use strict";
+const END_W = 6;                 // every road end gets the same width so BeamNG merges junctions cleanly
+const COLORS = { main: "#ffb02e", street: "#4fc3f7", side: "#8bd96a", alley: "#c39cff" };
+const NODE_SNAP = 10, SEG_SNAP = 8, HIT = 7;   // screen pixels
+
+let CLASSES = {}, roads = [], grid = null, img = null, source = "";
+let view = { cx: 0, cy: 0, s: 0.2 };
+let sel = new Set();
+let tool = "select";
+let hover = null;                 // {r} road, or {r, i} node handle, or {r, seg, mid:true}
+let draw = null;                  // {pts: [{x, y, snap}], mouse}
+let drag = null;
+let undoStack = [], redoStack = [], dirty = false, lastCls = "street";
+let mouse = { x: 0, y: 0, wx: 0, wy: 0 };
+
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const $ = id => document.getElementById(id);
+
+// ------------------------------------------------------------------ geometry helpers
+const toS = (x, y) => [(x - view.cx) * view.s + cv.clientWidth / 2, -(y - view.cy) * view.s + cv.clientHeight / 2];
+const toW = (sx, sy) => [(sx - cv.clientWidth / 2) / view.s + view.cx, -(sy - cv.clientHeight / 2) / view.s + view.cy];
+const key = n => n[0].toFixed(2) + "," + n[1].toFixed(2);
+
+function bb(r) {
+  if (!r._bb) {
+    let a = [1e9, 1e9, -1e9, -1e9];
+    for (const n of r.nodes) { a[0] = Math.min(a[0], n[0]); a[1] = Math.min(a[1], n[1]); a[2] = Math.max(a[2], n[0]); a[3] = Math.max(a[3], n[1]); }
+    r._bb = a;
+  }
+  return r._bb;
+}
+const touched = r => { r._bb = null; };
+
+function segDist(px, py, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+  let t = L ? ((px - a[0]) * dx + (py - a[1]) * dy) / L : 0;
+  t = Math.max(0, Math.min(1, t));
+  const qx = a[0] + dx * t, qy = a[1] + dy * t;
+  return [Math.hypot(px - qx, py - qy), t, qx, qy];
+}
+
+function nearRoads(wx, wy, tolW) {
+  return roads.filter(r => { const b = bb(r); return wx >= b[0] - tolW && wx <= b[2] + tolW && wy >= b[1] - tolW && wy <= b[3] + tolW; });
+}
+
+function median(a) { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; }
+function roadWidth(r) { const w = r.nodes.slice(1, -1).map(n => n[3]); return w.length ? median(w) : r.nodes[0][3]; }
+
+// ------------------------------------------------------------------ undo
+function snapshot() { return JSON.stringify(roads, (k, v) => k.startsWith("_") ? undefined : v); }
+function pushUndo() {
+  undoStack.push(snapshot());
+  if (undoStack.length > 80) undoStack.shift();
+  redoStack = [];
+  setDirty(true);
+}
+function restore(s) {
+  const ids = [...sel].map(r => roads.indexOf(r));
+  roads = JSON.parse(s);
+  sel = new Set(ids.filter(i => i >= 0 && i < roads.length).map(i => roads[i]));
+  hover = null;
+  setDirty(true);
+  refresh();
+}
+function undo() { if (undoStack.length) { redoStack.push(snapshot()); restore(undoStack.pop()); } }
+function redo() { if (redoStack.length) { undoStack.push(snapshot()); restore(redoStack.pop()); } }
+function setDirty(d) {
+  dirty = d; $("dirty").textContent = d ? "● unsaved" : "";
+  if (d) queueDraft(); else clearDraft();
+}
+
+// Unsaved edits are also kept in this browser, so closing the builder (which stops saving) or the
+// tab doesn't lose them. They are offered back the next time the editor opens.
+const DRAFT = "gw_ai_roads_draft";
+let draftTimer = null;
+function queueDraft() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    try { localStorage.setItem(DRAFT, JSON.stringify({ time: Date.now(), base: source, roads: JSON.parse(snapshot()) })); }
+    catch (e) { /* storage full or blocked: the backup is only a convenience */ }
+  }, 1500);
+}
+function clearDraft() { clearTimeout(draftTimer); try { localStorage.removeItem(DRAFT); } catch (e) {} }
+function loadDraft() { try { return JSON.parse(localStorage.getItem(DRAFT) || "null"); } catch (e) { return null; } }
+
+// ------------------------------------------------------------------ network edits
+function nodesAt(x, y) {                       // every road point sitting exactly at x, y
+  const k = key([x, y]), out = [];
+  for (const r of nearRoads(x, y, 0.05))
+    r.nodes.forEach((n, i) => { if (key(n) === k) out.push({ r, i }); });
+  return out;
+}
+
+function splitAt(r, i) {                       // split road r at node i; returns the new second half
+  if (i <= 0 || i >= r.nodes.length - 1) return null;
+  const r2 = Object.assign({}, r, { nodes: r.nodes.slice(i).map(n => [...n]) });
+  delete r2._bb; delete r2.ok;
+  r.nodes = r.nodes.slice(0, i + 1);
+  r.nodes[i][3] = END_W; r2.nodes[0][3] = END_W;
+  touched(r);
+  roads.splice(roads.indexOf(r) + 1, 0, r2);
+  if (sel.has(r)) sel.add(r2);
+  return r2;
+}
+
+function insertOnSeg(r, seg, x, y) {           // add a point on segment seg (between nodes seg and seg+1)
+  const a = r.nodes[seg], b = r.nodes[seg + 1];
+  const t = Math.hypot(x - a[0], y - a[1]) / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
+  const w = (seg === 0 || seg + 1 === r.nodes.length - 1) ? roadWidth(r) : a[3] + (b[3] - a[3]) * t;
+  r.nodes.splice(seg + 1, 0, [x, y, null, +w.toFixed(1)]);
+  touched(r);
+  return seg + 1;
+}
+
+// Make (x, y) a junction: every road with a point there is split so that it ends there.
+function connectAt(x, y) {
+  for (const { r, i } of nodesAt(x, y)) splitAt(r, i);
+  for (const { r, i } of nodesAt(x, y)) r.nodes[i][3] = END_W;
+}
+
+// Snap target under a screen point: a road point, else a spot on a road segment.
+function snapAt(sx, sy, skip) {
+  const [wx, wy] = toW(sx, sy), tol = NODE_SNAP / view.s;
+  let best = null;
+  for (const r of nearRoads(wx, wy, tol)) {
+    if (skip && skip.has(r)) continue;
+    r.nodes.forEach((n, i) => {
+      const d = Math.hypot(n[0] - wx, n[1] - wy) - ((i === 0 || i === r.nodes.length - 1) ? 0.5 / view.s : 0);
+      if (d < tol && (!best || d < best.d)) best = { kind: "node", r, i, x: n[0], y: n[1], d };
+    });
+  }
+  if (best) return best;
+  const tol2 = SEG_SNAP / view.s;
+  for (const r of nearRoads(wx, wy, tol2)) {
+    if (skip && skip.has(r)) continue;
+    for (let k = 0; k < r.nodes.length - 1; k++) {
+      const [d, , qx, qy] = segDist(wx, wy, r.nodes[k], r.nodes[k + 1]);
+      if (d < tol2 && (!best || d < best.d)) best = { kind: "seg", r, seg: k, x: qx, y: qy, d };
+    }
+  }
+  return best;
+}
+
+// Turn a snap target into a real road point (a new one on a segment if needed); returns [x, y].
+function realise(t) {
+  if (t.kind === "seg") {
+    const i = insertOnSeg(t.r, t.seg, +t.x.toFixed(2), +t.y.toFixed(2));
+    return [t.r.nodes[i][0], t.r.nodes[i][1]];
+  }
+  return [t.r.nodes[t.i][0], t.r.nodes[t.i][1]];
+}
+
+function deleteNode(r, i) {
+  pushUndo();
+  if (r.nodes.length <= 2) { removeRoads([r]); return; }
+  r.nodes.splice(i, 1);
+  if (i === 0) r.nodes[0][3] = END_W;
+  if (i >= r.nodes.length) r.nodes[r.nodes.length - 1][3] = END_W;
+  touched(r);
+  refresh();
+}
+
+function removeRoads(list) {
+  const s = new Set(list);
+  roads = roads.filter(r => !s.has(r));
+  for (const r of list) sel.delete(r);
+  hover = null;
+  refresh();
+}
+
+function joinSelected() {
+  const [a, b] = [...sel];
+  if (sel.size !== 2) return say("Select exactly two roads that meet end to end.", true);
+  const ends = r => [key(r.nodes[0]), key(r.nodes[r.nodes.length - 1])];
+  const [a0, a1] = ends(a), [b0, b1] = ends(b);
+  let A = a.nodes.map(n => [...n]), B = b.nodes.map(n => [...n]), at;
+  if (a1 === b0) at = a1;
+  else if (a1 === b1) { B.reverse(); at = a1; }
+  else if (a0 === b1) { [A, B] = [B, A]; at = a0; }
+  else if (a0 === b0) { A.reverse(); at = a0; }
+  else return say("Those two roads don't share an end point.", true);
+  const [x, y] = at.split(",").map(Number);
+  if (nodesAt(x, y).length > 2) return say("A third road meets there, so joining would disconnect it.", true);
+  pushUndo();
+  const mid = A[A.length - 1];
+  mid[3] = +((roadWidth(a) + roadWidth(b)) / 2).toFixed(1);
+  a.nodes = A.concat(B.slice(1));
+  touched(a);
+  removeRoads([b]);
+  sel = new Set([a]);
+  say("Joined.");
+  refresh();
+}
+
+// ------------------------------------------------------------------ dual carriageways
+// Same rules as tools/make_roads.py: a line whose centre is off the carriageway, with carriageway
+// either side of it, runs down a central reservation. Replace it with two one-way lines, one per
+// carriageway, travelling on the left; their ends stay on the junctions.
+const ONEWAY_W = 7.5;
+let roadMask = null;                 // carriageway pixels of the street map (dark grey)
+function buildMask() {
+  if (roadMask || !img || !grid) return roadMask;
+  try {
+    const c = document.createElement("canvas"); c.width = grid.w; c.height = grid.h;
+    const g = c.getContext("2d"); g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, grid.w, grid.h).data;
+    roadMask = new Uint8Array(grid.w * grid.h);
+    for (let i = 0, j = 0; j < roadMask.length; i += 4, j++)
+      roadMask[j] = (Math.abs(d[i] - 52) < 5 && Math.abs(d[i + 1] - 55) < 5 && Math.abs(d[i + 2] - 62) < 5) ? 1 : 0;
+  } catch (e) { roadMask = null; }
+  return roadMask;
+}
+function isRoad(x, y) {
+  const px = Math.floor((x - grid.x0) / grid.res), py = grid.h - 1 - Math.floor((y - grid.y0) / grid.res);
+  return px >= 0 && py >= 0 && px < grid.w && py < grid.h && roadMask[py * grid.w + px] === 1;
+}
+function resampleRoad(r, step) {
+  const n = r.nodes, out = [];
+  for (let k = 0; k < n.length - 1; k++) {
+    const a = n[k], b = n[k + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (L < 1e-6) continue;
+    const dx = (b[0] - a[0]) / L, dy = (b[1] - a[1]) / L;
+    for (let t = 0; t < L; t += step) out.push([a[0] + dx * t, a[1] + dy * t, dx, dy]);
+  }
+  return out;
+}
+function medianOf(a) { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; }
+function medianOffset(r) {
+  if (!buildMask()) return null;
+  const pts = resampleRoad(r, 4).slice(2, -2);
+  const hits = [];
+  for (const [x, y, dx, dy] of pts) {
+    if (isRoad(x, y)) continue;
+    const nx = -dy, ny = dx;
+    for (let o = 1; o <= 10; o += 0.5) {
+      if (isRoad(x + nx * o, y + ny * o) && isRoad(x - nx * o, y - ny * o)) {
+        let far = o;
+        while (far < o + 12 && isRoad(x + nx * far, y + ny * far)) far += 0.5;
+        hits.push([o, far - o]); break;
+      }
+    }
+  }
+  if (pts.length >= 5 && hits.length >= 0.5 * pts.length) {
+    const a = medianOf(hits.map(h => h[0])), cw = medianOf(hits.map(h => h[1]));
+    return [a + cw / 2, cw];
+  }
+  return null;
+}
+function splitDual(r, off, cw) {
+  let ns = r.nodes.map(n => [...n]);
+  const len = (p, q) => Math.hypot(q[0] - p[0], q[1] - p[1]);
+  let total = 0; for (let k = 1; k < ns.length; k++) total += len(ns[k - 1], ns[k]);
+  if (total > 30) {                                   // short taper: a point 12 m in from each end
+    for (const end of [0, 1]) {
+      const i = end ? ns.length - 1 : 0, j = end ? ns.length - 2 : 1, L = len(ns[i], ns[j]);
+      if (L > 18) {
+        const t = 12 / L, a = ns[i], b = ns[j];
+        const p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, null, b[3]];
+        ns.splice(end ? ns.length - 1 : 1, 0, p);
+      }
+    }
+  }
+  const w = Math.max(4, Math.min(ONEWAY_W, cw));
+  const lines = [1, -1].map(side => {
+    const q = ns.map((n, i) => {
+      if (i === 0 || i === ns.length - 1) return [...n];
+      let ax = n[0] - ns[i - 1][0], ay = n[1] - ns[i - 1][1], bx = ns[i + 1][0] - n[0], by = ns[i + 1][1] - n[1];
+      const la = Math.hypot(ax, ay) || 1, lb = Math.hypot(bx, by) || 1; ax /= la; ay /= la; bx /= lb; by /= lb;
+      let tx = ax + bx, ty = ay + by; const lt = Math.hypot(tx, ty) || 1; tx /= lt; ty /= lt;
+      const nx = -ty, ny = tx, m = off / Math.max(0.5, nx * -ay + ny * ax);
+      return [+(n[0] + side * nx * m).toFixed(2), +(n[1] + side * ny * m).toFixed(2), null, +w.toFixed(1)];
+    });
+    if (side === -1) q.reverse();                     // the right-hand line runs the other way
+    return Object.assign({}, r, { nodes: q, oneWay: true });
+  });
+  lines.forEach(l => { delete l._bb; delete l.ok; });
+  const i = roads.indexOf(r);
+  roads.splice(i, 1, ...lines);
+  if (sel.delete(r)) lines.forEach(l => sel.add(l));
+  return lines;
+}
+function dualSelected() {
+  if (!sel.size) return;
+  pushUndo();
+  let n = 0;
+  for (const r of [...sel]) {
+    if (r.oneWay) continue;
+    const m = medianOffset(r);
+    const cw = m ? m[1] : Math.min(ONEWAY_W, roadWidth(r) / 2);
+    const off = m ? m[0] : Math.max(2.5, roadWidth(r) / 4 + 0.5);
+    splitDual(r, off, cw); n++;
+  }
+  hover = null;
+  say(n ? `Made ${n} road${n > 1 ? "s" : ""} into dual carriageways (one-way, keeping left).` : "Only two-way roads can be split.", !n);
+  refresh();
+}
+function findDivided() {
+  if (!buildMask()) return say("The street map hasn't loaded yet; try again in a moment.", true);
+  const found = roads.filter(r => !r.oneWay && medianOffset(r));
+  if (!found.length) return say("No two-way roads running down a central reservation found.");
+  pushUndo();
+  for (const r of found) { const [off, cw] = medianOffset(r); splitDual(r, off, cw); }
+  sel = new Set(); hover = null;
+  say(`Split ${found.length} roads that ran down a central reservation into two one-way carriageways.`);
+  refresh();
+}
+function narrowOneWays() {
+  const ow = roads.filter(r => r.oneWay && r.nodes.slice(1, -1).some(n => n[3] > ONEWAY_W));
+  if (!ow.length) return say("All one-way roads are already 7.5 m or narrower.");
+  pushUndo();
+  for (const r of ow) r.nodes.forEach((n, i) => { if (i > 0 && i < r.nodes.length - 1) n[3] = Math.min(n[3], ONEWAY_W); });
+  say(`Narrowed ${ow.length} one-way roads to 7.5 m.`);
+  refresh();
+}
+
+// ------------------------------------------------------------------ drawing
+function resize() {
+  const d = window.devicePixelRatio || 1;
+  cv.width = cv.clientWidth * d; cv.height = cv.clientHeight * d;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  redraw();
+}
+
+let queued = false;
+function redraw() { if (!queued) { queued = true; requestAnimationFrame(paint); } }
+
+function visibleBox() {
+  const [x0, y1] = toW(0, 0), [x1, y0] = toW(cv.clientWidth, cv.clientHeight);
+  return [x0, y0, x1, y1];
+}
+
+function pathRoad(r) {
+  const n = r.nodes;
+  let [sx, sy] = toS(n[0][0], n[0][1]);
+  ctx.moveTo(sx, sy);
+  for (let k = 1; k < n.length; k++) { [sx, sy] = toS(n[k][0], n[k][1]); ctx.lineTo(sx, sy); }
+}
+
+function arrows(r, color) {
+  const n = r.nodes, gap = 70;
+  let carry = gap / 2;
+  ctx.fillStyle = color;
+  for (let k = 0; k < n.length - 1; k++) {
+    const [ax, ay] = toS(n[k][0], n[k][1]), [bx, by] = toS(n[k + 1][0], n[k + 1][1]);
+    const L = Math.hypot(bx - ax, by - ay); if (L < 1) continue;
+    const ux = (bx - ax) / L, uy = (by - ay) / L;
+    for (let t = carry; t < L; t += gap) {
+      const px = ax + ux * t, py = ay + uy * t;
+      ctx.beginPath();
+      ctx.moveTo(px + ux * 6, py + uy * 6);
+      ctx.lineTo(px - ux * 5 - uy * 5, py - uy * 5 + ux * 5);
+      ctx.lineTo(px - ux * 5 + uy * 5, py - uy * 5 - ux * 5);
+      ctx.fill();
+    }
+    carry = ((carry - L) % gap + gap) % gap;
+  }
+}
+
+function paint() {
+  queued = false;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  ctx.fillStyle = "#181e28"; ctx.fillRect(0, 0, W, H);
+  if (img && grid && $("showMap").checked) {
+    const [sx, sy] = toS(grid.x0, grid.y0 + grid.h * grid.res);
+    ctx.imageSmoothingEnabled = view.s < 2;
+    ctx.globalAlpha = 0.9;
+    ctx.drawImage(img, sx, sy, grid.w * grid.res * view.s, grid.h * grid.res * view.s);
+    ctx.globalAlpha = 1;
+  }
+  const vb = visibleBox(), pad = 30 / view.s;
+  const vis = roads.filter(r => { const b = bb(r); return b[2] >= vb[0] - pad && b[0] <= vb[2] + pad && b[3] >= vb[1] - pad && b[1] <= vb[3] + pad; });
+  const dim = $("dimChecked").checked;
+  ctx.lineJoin = "round"; ctx.lineCap = "round";
+
+  if ($("showWidth").checked && view.s > 0.8) {          // carriageway the AI thinks it has
+    ctx.globalAlpha = 0.16;
+    for (const r of vis) {
+      ctx.strokeStyle = COLORS[r.cls] || "#fff";
+      ctx.lineWidth = roadWidth(r) * view.s;
+      ctx.beginPath(); pathRoad(r); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+  const lw = view.s > 1.5 ? 2.5 : view.s > 0.4 ? 2 : 1.4;
+  for (const c of Object.keys(COLORS)) {
+    for (const pass of [0, 1]) {                      // 0: checked (dimmed), 1: normal
+      ctx.beginPath();
+      let any = false;
+      for (const r of vis) if (r.cls === c && (pass === 0) === !!(dim && r.ok)) { pathRoad(r); any = true; }
+      if (!any) continue;
+      ctx.globalAlpha = pass === 0 ? 0.3 : 1;
+      ctx.strokeStyle = COLORS[c]; ctx.lineWidth = lw; ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+  if (view.s > 0.35) for (const r of vis) if (r.oneWay) arrows(r, (dim && r.ok) ? "rgba(255,255,255,.35)" : "#fff");
+
+  // junction / end dots
+  if (view.s > 0.6) {
+    ctx.fillStyle = "#e9edf2";
+    for (const r of vis) for (const n of [r.nodes[0], r.nodes[r.nodes.length - 1]]) {
+      const [x, y] = toS(n[0], n[1]); ctx.fillRect(x - 2, y - 2, 4, 4);
+    }
+  }
+  // hovered road
+  if (hover && hover.r && !sel.has(hover.r)) {
+    ctx.strokeStyle = "rgba(255,255,255,.8)"; ctx.lineWidth = lw + 3;
+    ctx.beginPath(); pathRoad(hover.r); ctx.stroke();
+  }
+  // selection with point handles and ＋ mid handles
+  for (const r of sel) {
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = lw + 4; ctx.beginPath(); pathRoad(r); ctx.stroke();
+    ctx.strokeStyle = COLORS[r.cls]; ctx.lineWidth = lw + 1; ctx.beginPath(); pathRoad(r); ctx.stroke();
+    if (r.oneWay) arrows(r, "#111");
+  }
+  if (sel.size && sel.size <= 60) {
+    for (const r of sel) {
+      for (let k = 0; k < r.nodes.length - 1; k++) {          // mid handles
+        const a = r.nodes[k], b = r.nodes[k + 1];
+        const [x, y] = toS((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+        const [ax, ay] = toS(a[0], a[1]), [bx, by] = toS(b[0], b[1]);
+        if (Math.hypot(bx - ax, by - ay) < 34) continue;
+        const hot = hover && hover.mid && hover.r === r && hover.seg === k;
+        ctx.fillStyle = hot ? "#fff" : "rgba(20,24,30,.85)"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = hot ? "#000" : "#fff";
+        ctx.beginPath(); ctx.moveTo(x - 3, y); ctx.lineTo(x + 3, y); ctx.moveTo(x, y - 3); ctx.lineTo(x, y + 3); ctx.stroke();
+      }
+      r.nodes.forEach((n, i) => {
+        const [x, y] = toS(n[0], n[1]);
+        const end = i === 0 || i === r.nodes.length - 1;
+        const hot = hover && hover.r === r && hover.i === i;
+        ctx.fillStyle = hot ? "#ffeb3b" : end ? "#fff" : COLORS[r.cls];
+        ctx.strokeStyle = "#000"; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        if (end) ctx.arc(x, y, 6, 0, 7); else ctx.rect(x - 5, y - 5, 10, 10);
+        ctx.fill(); ctx.stroke();
+      });
+    }
+  }
+  // drawing in progress
+  if (draw) {
+    const pts = draw.pts.map(p => toS(p.x, p.y));
+    if (draw.mouse) pts.push(draw.mouse);
+    ctx.strokeStyle = COLORS[lastCls]; ctx.lineWidth = 3; ctx.setLineDash([8, 6]);
+    ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke();
+    ctx.setLineDash([]);
+    for (const p of draw.pts) { const [x, y] = toS(p.x, p.y); ctx.fillStyle = p.snap ? "#ffeb3b" : "#fff"; ctx.fillRect(x - 4, y - 4, 8, 8); }
+  }
+  if (drag && drag.kind === "box") {
+    const [x0, y0, x1, y1] = [drag.sx, drag.sy, mouse.x, mouse.y];
+    ctx.strokeStyle = "#5aa9ff"; ctx.fillStyle = "rgba(90,169,255,.12)"; ctx.lineWidth = 1;
+    ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+    ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+  }
+  // snap indicator
+  const sn = (draw || (drag && drag.kind === "node")) && mouse.snap;
+  if (sn) {
+    const [x, y] = toS(sn.x, sn.y);
+    ctx.strokeStyle = "#ffeb3b"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 9, 0, 7); ctx.stroke();
+  }
+  $("hud").textContent = `x ${mouse.wx.toFixed(1)}  y ${mouse.wy.toFixed(1)}   ${(view.s * 100).toFixed(0)} px per 100 m`;
+}
+
+// ------------------------------------------------------------------ hit testing
+function hitTest(sx, sy) {
+  const [wx, wy] = toW(sx, sy);
+  if (sel.size && sel.size <= 60) {
+    for (const r of sel) {
+      for (let i = 0; i < r.nodes.length; i++) {
+        const [x, y] = toS(r.nodes[i][0], r.nodes[i][1]);
+        if (Math.hypot(x - sx, y - sy) <= 7) return { r, i };
+      }
+    }
+    for (const r of sel) for (let k = 0; k < r.nodes.length - 1; k++) {
+      const a = r.nodes[k], b = r.nodes[k + 1];
+      const [ax, ay] = toS(a[0], a[1]), [bx, by] = toS(b[0], b[1]);
+      if (Math.hypot(bx - ax, by - ay) < 34) continue;
+      if (Math.hypot((ax + bx) / 2 - sx, (ay + by) / 2 - sy) <= 6) return { r, seg: k, mid: true };
+    }
+  }
+  const tol = HIT / view.s;
+  let best = null;
+  for (const r of nearRoads(wx, wy, tol)) {
+    for (let k = 0; k < r.nodes.length - 1; k++) {
+      const d = segDist(wx, wy, r.nodes[k], r.nodes[k + 1])[0];
+      if (d < tol && (!best || d < best.d)) best = { r, d, seg: k };
+    }
+  }
+  return best ? { r: best.r, seg: best.seg } : null;
+}
+
+// ------------------------------------------------------------------ mouse
+cv.addEventListener("contextmenu", e => e.preventDefault());
+
+cv.addEventListener("mousedown", e => {
+  const sx = e.offsetX, sy = e.offsetY;
+  if (e.button === 1 || e.button === 2) {
+    if (e.button === 2 && tool === "select") {
+      const h = hitTest(sx, sy);
+      if (h && h.i !== undefined) { deleteNode(h.r, h.i); return; }
+    }
+    if (e.button === 2 && draw) { finishDraw(); return; }
+    drag = { kind: "pan", sx, sy, cx: view.cx, cy: view.cy, moved: false };
+    return;
+  }
+  if (tool === "draw") {
+    const t = e.altKey ? null : snapAt(sx, sy);       // Alt: place the point without joining (bridges, underpasses)
+    const [wx, wy] = toW(sx, sy);
+    if (!draw) draw = { pts: [] };
+    draw.pts.push(t ? { x: t.x, y: t.y, snap: t } : { x: wx, y: wy, snap: null });
+    if (e.detail >= 2) finishDraw();
+    redraw();
+    return;
+  }
+  const h = hitTest(sx, sy);
+  if (e.shiftKey && !(h && (h.i !== undefined || h.mid))) {
+    if (h && h.r) { sel.has(h.r) ? sel.delete(h.r) : sel.add(h.r); refresh(); return; }
+    drag = { kind: "box", sx, sy }; return;
+  }
+  if (h && h.mid) {
+    pushUndo();
+    const a = h.r.nodes[h.seg], b = h.r.nodes[h.seg + 1];
+    const i = insertOnSeg(h.r, h.seg, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+    startNodeDrag(h.r, i, true);
+    return;
+  }
+  if (h && h.i !== undefined) { startNodeDrag(h.r, h.i, false); return; }
+  if (h && h.r) {
+    if (e.detail >= 2 && sel.has(h.r)) {                  // double-click a selected road: add a point
+      pushUndo();
+      const [wx, wy] = toW(sx, sy);
+      const [, , qx, qy] = segDist(wx, wy, h.r.nodes[h.seg], h.r.nodes[h.seg + 1]);
+      insertOnSeg(h.r, h.seg, +qx.toFixed(2), +qy.toFixed(2));
+      refresh(); return;
+    }
+    sel = new Set([h.r]); refresh();
+    drag = { kind: "pan", sx, sy, cx: view.cx, cy: view.cy, moved: false, keep: true };
+    return;
+  }
+  drag = { kind: "pan", sx, sy, cx: view.cx, cy: view.cy, moved: false, clear: true };
+});
+
+function startNodeDrag(r, i, undone) {
+  const n = r.nodes[i];
+  const group = nodesAt(n[0], n[1]);           // every road point stacked here moves together (junctions stay joined)
+  drag = { kind: "node", group, skip: new Set(group.map(g => g.r)), undone, moved: false };
+}
+
+window.addEventListener("mousemove", e => {
+  const rect = cv.getBoundingClientRect();
+  const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+  mouse.x = sx; mouse.y = sy;
+  [mouse.wx, mouse.wy] = toW(sx, sy);
+  mouse.snap = null;
+  if (drag && drag.kind === "pan") {
+    if (Math.hypot(sx - drag.sx, sy - drag.sy) > 3) drag.moved = true;
+    view.cx = drag.cx - (sx - drag.sx) / view.s; view.cy = drag.cy + (sy - drag.sy) / view.s;
+  } else if (drag && drag.kind === "node") {
+    if (!drag.moved) { if (!drag.undone) pushUndo(); drag.moved = true; }
+    const t = e.altKey ? null : snapAt(sx, sy, drag.skip);
+    mouse.snap = t;
+    const [x, y] = t ? [t.x, t.y] : [mouse.wx, mouse.wy];
+    for (const g of drag.group) { const n = g.r.nodes[g.i]; n[0] = x; n[1] = y; n[2] = null; touched(g.r); }
+  } else if (draw) {
+    const t = e.altKey ? null : snapAt(sx, sy);
+    mouse.snap = t;
+    draw.mouse = t ? toS(t.x, t.y) : [sx, sy];
+  } else if (!drag && e.target === cv) {
+    hover = hitTest(sx, sy);
+    cv.style.cursor = hover && (hover.i !== undefined || hover.mid) ? "move" : hover ? "pointer" : "grab";
+    tip();
+  }
+  redraw();
+});
+
+window.addEventListener("mouseup", e => {
+  if (!drag) return;
+  const d = drag; drag = null;
+  if (d.kind === "pan" && !d.moved && d.clear && !e.shiftKey) { sel.clear(); refresh(); }
+  if (d.kind === "box") {
+    const [ax, ay] = toW(Math.min(d.sx, mouse.x), Math.max(d.sy, mouse.y));
+    const [bx, by] = toW(Math.max(d.sx, mouse.x), Math.min(d.sy, mouse.y));
+    for (const r of roads) if (r.nodes.some(n => n[0] >= ax && n[0] <= bx && n[1] >= ay && n[1] <= by)) sel.add(r);
+    refresh();
+  }
+  if (d.kind === "node") {
+    if (d.moved) {
+      const p = d.group[0].r.nodes[d.group[0].i];
+      for (const g of d.group) g.r.nodes[g.i] = g.r.nodes[g.i].map(v => typeof v === "number" ? +v.toFixed(2) : v);
+      const t = e.altKey ? null : snapAt(mouse.x, mouse.y, d.skip);
+      if (t) {                                   // dropped on another road: join them there
+        const [x, y] = realise(t);
+        for (const g of d.group) { const n = g.r.nodes[g.i]; n[0] = x; n[1] = y; touched(g.r); }
+        connectAt(x, y);
+        say("Joined to the road there.");
+      }
+      mouse.snap = null;
+    } else if (d.undone) { setDirty(true); }
+    refresh();
+  }
+  redraw();
+});
+
+cv.addEventListener("wheel", e => {
+  e.preventDefault();
+  const [wx, wy] = toW(e.offsetX, e.offsetY);
+  view.s = Math.max(0.03, Math.min(40, view.s * Math.pow(1.0015, -e.deltaY)));
+  const [nx, ny] = toW(e.offsetX, e.offsetY);
+  view.cx += wx - nx; view.cy += wy - ny;
+  redraw();
+}, { passive: false });
+
+function tip() {
+  const t = $("tip");
+  if (!hover || !hover.r) { t.hidden = true; return; }
+  const r = hover.r, c = CLASSES[r.cls] || {};
+  const sp = r.speed || c.speed;
+  t.hidden = false;
+  t.textContent = `${c.label || r.cls} · ${r.oneWay ? "one-way" : "two-way"} · ${sp} mph · ${roadWidth(r).toFixed(1)} m wide${r.ok ? " · checked" : ""}`
+    + (hover.i !== undefined ? "   (drag to move, right-click to delete, S to split here)" : "");
+}
+
+// ------------------------------------------------------------------ drawing new roads
+function finishDraw() {
+  if (!draw) return;
+  const pts = draw.pts.filter((p, i, a) => i === 0 || Math.hypot(p.x - a[i - 1].x, p.y - a[i - 1].y) > 0.5);
+  draw = null; mouse.snap = null;
+  if (pts.length < 2) { redraw(); return; }
+  pushUndo();
+  // Realise snaps on segments first, while the roads they point at still have their old shape.
+  const xy = pts.map(p => p.snap ? realise(p.snap) : [+p.x.toFixed(2), +p.y.toFixed(2)]);
+  const w = (CLASSES[lastCls] && { main: 14, street: 10, side: 7, alley: 5 }[lastCls]) || 8;
+  const r = { nodes: xy.map(([x, y], i) => [x, y, null, (i === 0 || i === xy.length - 1) ? END_W : w]),
+              cls: lastCls, oneWay: false, speed: 0 };
+  roads.push(r);
+  pts.forEach((p, i) => { if (p.snap) connectAt(xy[i][0], xy[i][1]); });
+  sel = new Set([r]);
+  say("Road added." + (pts.some(p => p.snap) ? " Connected where it touches other roads." : " It isn't connected to anything; start or end on a road to connect it."));
+  refresh();
+}
+
+// ------------------------------------------------------------------ panel
+function say(msg, err) { const s = $("status"); s.textContent = msg; s.className = err ? "err" : ""; }
+
+function refresh() {
+  const n = sel.size, list = [...sel];
+  $("selCount").textContent = n ? `(${n} road${n > 1 ? "s" : ""})` : "(click a road)";
+  for (const b of $("selBox").querySelectorAll("button, select, input")) b.disabled = !n;
+  $("join").disabled = n !== 2;
+  $("split").disabled = !(hover && hover.i !== undefined);
+  for (const b of $("clsBtns").children) b.classList.toggle("on", n > 0 && list.every(r => r.cls === b.dataset.cls));
+  $("twoWay").classList.toggle("on", n > 0 && list.every(r => !r.oneWay));
+  $("oneWay").classList.toggle("on", n > 0 && list.every(r => r.oneWay));
+  const sp = new Set(list.map(r => r.speed || 0));
+  $("speed").value = sp.size === 1 ? String([...sp][0]) : "0";
+  if (n) { const w = median(list.map(roadWidth)); $("width").value = w; $("wVal").textContent = w.toFixed(1) + " m"; }
+  else $("wVal").textContent = "–";
+  $("check").textContent = n && list.every(r => r.ok) ? "Unmark checked" : "Mark checked";
+  const done = roads.filter(r => r.ok).length;
+  $("progress").textContent = `${roads.length} roads · ${done} checked (${roads.length ? Math.round(done * 100 / roads.length) : 0}%)`;
+  $("undo").disabled = !undoStack.length; $("redo").disabled = !redoStack.length;
+  redraw();
+}
+
+function applySel(fn) { if (!sel.size) return; pushUndo(); for (const r of sel) { fn(r); touched(r); } refresh(); }
+function setCls(c) { lastCls = c; applySel(r => { r.cls = c; }); }
+
+function buildPanel() {
+  const keys = Object.keys(CLASSES);
+  keys.forEach((c, i) => {
+    const b = document.createElement("button");
+    b.dataset.cls = c; b.title = `${i + 1}: AI preference ${CLASSES[c].drivability}, ${CLASSES[c].speed} mph`;
+    b.innerHTML = `<span class="cls"><span class="sw" style="background:${COLORS[c]}"></span>${CLASSES[c].label}</span>`;
+    b.onclick = () => setCls(c);
+    $("clsBtns").appendChild(b);
+    const l = document.createElement("span");
+    l.className = "cls"; l.innerHTML = `<span class="sw" style="background:${COLORS[c]}"></span>${CLASSES[c].label}`;
+    $("legend").appendChild(l);
+  });
+  $("twoWay").onclick = () => applySel(r => { r.oneWay = false; });
+  $("oneWay").onclick = () => applySel(r => { r.oneWay = true; });
+  $("reverse").onclick = () => applySel(r => { r.nodes.reverse(); });
+  $("speed").onchange = e => applySel(r => { r.speed = +e.target.value; });
+  let wUndo = false;
+  $("width").oninput = e => {
+    if (!wUndo) { pushUndo(); wUndo = true; }
+    const w = +e.target.value;
+    for (const r of sel) { r.nodes.forEach((n, i) => { if (i > 0 && i < r.nodes.length - 1) n[3] = w; }); if (r.nodes.length === 2) { /* ends only */ } }
+    $("wVal").textContent = w.toFixed(1) + " m"; redraw();
+  };
+  $("width").onchange = () => { wUndo = false; refresh(); };
+  $("split").onclick = splitHovered;
+  $("join").onclick = joinSelected;
+  $("check").onclick = toggleChecked;
+  $("del").onclick = () => { if (sel.size) { pushUndo(); removeRoads([...sel]); } };
+  $("toolSelect").onclick = () => setTool("select");
+  $("toolDraw").onclick = () => setTool("draw");
+  $("save").onclick = save;
+  $("undo").onclick = undo; $("redo").onclick = redo;
+  for (const id of ["showMap", "showWidth", "dimChecked"]) $(id).onchange = redraw;
+  $("reset").onclick = resetToTraced;
+  $("dual").onclick = dualSelected;
+  $("findDual").onclick = findDivided;
+  $("narrow").onclick = narrowOneWays;
+}
+
+function toggleChecked() { const all = [...sel].every(r => r.ok); applySel(r => { if (all) delete r.ok; else r.ok = true; }); }
+
+function splitHovered() {
+  if (!(hover && hover.i !== undefined)) return say("Point at a road point first (select the road to see its points).", true);
+  const { r, i } = hover;
+  if (i === 0 || i === r.nodes.length - 1) return say("That's already an end.", true);
+  pushUndo(); splitAt(r, i); hover = null; say("Split into two roads."); refresh();
+}
+
+function setTool(t) {
+  tool = t; draw = null; mouse.snap = null;
+  $("toolSelect").classList.toggle("on", t === "select");
+  $("toolDraw").classList.toggle("on", t === "draw");
+  cv.style.cursor = t === "draw" ? "crosshair" : "grab";
+  if (t === "draw") say(`Drawing a ${CLASSES[lastCls].label.toLowerCase()}: click points, Enter or double-click to finish.`);
+  redraw();
+}
+
+function fit(list) {
+  let b = [1e9, 1e9, -1e9, -1e9];
+  for (const r of list) { const q = bb(r); b = [Math.min(b[0], q[0]), Math.min(b[1], q[1]), Math.max(b[2], q[2]), Math.max(b[3], q[3])]; }
+  if (b[0] > b[2]) return;
+  view.cx = (b[0] + b[2]) / 2; view.cy = (b[1] + b[3]) / 2;
+  view.s = Math.min(8, 0.9 * Math.min(cv.clientWidth / Math.max(b[2] - b[0], 20), cv.clientHeight / Math.max(b[3] - b[1], 20)));
+  redraw();
+}
+
+// ------------------------------------------------------------------ keys
+window.addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+  const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+  if (ctrl && k === "s") { e.preventDefault(); save(); return; }
+  if (ctrl && k === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (ctrl && k === "y") { e.preventDefault(); redo(); return; }
+  if (ctrl) return;
+  if (k === "escape") { if (draw) { draw = null; mouse.snap = null; redraw(); } else { sel.clear(); refresh(); } }
+  else if (k === "enter") finishDraw();
+  else if (k === "backspace" && draw) { draw.pts.pop(); if (!draw.pts.length) draw = null; redraw(); }
+  else if (k === "delete" || k === "backspace") {
+    if (hover && hover.i !== undefined) deleteNode(hover.r, hover.i);
+    else if (sel.size) { pushUndo(); removeRoads([...sel]); }
+  }
+  else if (k === "v") setTool("select");
+  else if (k === "d") setTool("draw");
+  else if (k === "f") fit(sel.size ? [...sel] : roads);
+  else if (k === "o") applySel(r => { r.oneWay = !r.oneWay; });
+  else if (k === "r") applySel(r => { r.nodes.reverse(); });
+  else if (k === "s") splitHovered();
+  else if (k === "j") joinSelected();
+  else if (k === "m") toggleChecked();
+  else if (k === "c") dualSelected();
+  else if (k >= "1" && k <= "4") {
+    const c = Object.keys(CLASSES)[+k - 1];
+    if (sel.size) setCls(c); else { lastCls = c; if (tool === "draw") setTool("draw"); }
+  }
+});
+
+window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+window.addEventListener("resize", resize);
+
+// ------------------------------------------------------------------ load / save
+async function save() {
+  say("Saving…");
+  try {
+    const res = await fetch("/api/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roads: JSON.parse(snapshot()) }) });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.error || res.status);
+    setDirty(false); source = "edited";
+    $("info").textContent = `Your edited network · ${j.roads} roads`;
+    say(`Saved ${j.roads} roads. Rebuild the map (or press Apply road edits in the builder) to use them.`);
+  } catch (ex) {
+    say("Couldn't save: the editor's server isn't running (it stops when the builder window closes). " +
+        "Your changes are kept in this browser: press Edit AI roads in the builder and they'll be offered back.", true);
+  }
+}
+
+async function resetToTraced() {
+  if (!confirm("Replace the whole network with the automatically traced one? You can still undo this until you close the page.")) return;
+  const j = await (await fetch("/api/generated")).json();
+  pushUndo();
+  roads = j.roads; sel.clear(); hover = null;
+  say("Replaced with the traced network. Save to keep it.");
+  refresh();
+}
+
+async function init() {
+  try {
+    const j = await (await fetch("/api/roads")).json();
+    if (j.error) throw new Error(j.error);
+    roads = j.roads; grid = j.grid; CLASSES = j.classes; source = j.source;
+    $("info").textContent = (source === "edited" ? "Your edited network" : "The automatically traced network (not edited yet)") + ` · ${roads.length} roads`;
+    buildPanel();
+    const dr = loadDraft();
+    if (dr && dr.roads && dr.roads.length) {
+      const when = new Date(dr.time).toLocaleString();
+      if (confirm(`You have unsaved road edits from ${when}. Restore them?\n\nOK restores them (then press Save). Cancel throws them away.`)) {
+        undoStack.push(snapshot());
+        roads = dr.roads;
+        setDirty(true);
+        say("Unsaved edits restored. Press Save to keep them.");
+      } else clearDraft();
+    }
+    resize(); fit(roads); refresh();
+    $("loading").hidden = true;
+    if (grid) {
+      const im = new Image();
+      im.onload = () => { img = im; redraw(); };
+      im.src = "/map.png";
+    }
+  } catch (ex) {
+    $("loading").textContent = "Couldn't load the road network: " + ex.message;
+  }
+}
+init();
+</script>
+</body>
+</html>

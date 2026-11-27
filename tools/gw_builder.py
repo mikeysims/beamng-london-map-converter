@@ -9,6 +9,7 @@ from tkinter import ttk, filedialog, messagebox
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pipeline as pl
+import road_editor
 
 SETTINGS = os.path.join(pl.ROOT, "builder_settings.json")
 STEP_NAMES = [n for n, _ in pl.Pipeline.STEPS]
@@ -87,6 +88,9 @@ class App(tk.Tk):
         self.btn.pack(side="left")
         self.cancel_btn = ttk.Button(run, text="Cancel", command=self.cancel, state="disabled")
         self.cancel_btn.pack(side="left", padx=6)
+        self.apply_btn = ttk.Button(run, text="Apply road edits", command=lambda: self.start(only=("level", "install")))
+        self.apply_btn.pack(side="right")
+        ttk.Button(run, text="Edit AI roads", command=self.edit_roads).pack(side="right", padx=6)
         ttk.Button(run, text="Open mod folder", command=lambda: pl.open_folder(pl.MOD) if os.path.isdir(pl.MOD) else None).pack(side="right")
         self.status = ttk.Label(self, text="Ready. A first build takes about an hour; rebuilds after changing options 15-25 minutes.")
         self.status.pack(fill="x", **pad)
@@ -145,6 +149,7 @@ class App(tk.Tk):
         self.logw.insert("end", time.strftime("%H:%M:%S  ") + msg + "\n")
         self.logw.see("end")
         self.logw.configure(state="disabled")
+        os.makedirs(os.path.join(pl.ROOT, "logs"), exist_ok=True)
         with open(os.path.join(pl.ROOT, "logs", "builder.txt"), "a", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S  ") + msg + "\n")
 
@@ -165,6 +170,7 @@ class App(tk.Tk):
                 elif kind == "end":
                     ok, msg = val
                     self.btn.configure(state="normal")
+                    self.apply_btn.configure(state="normal")
                     self.cancel_btn.configure(state="disabled")
                     self.job = None
                     self.bar["value"] = 1000 if ok else self.bar["value"]
@@ -178,8 +184,20 @@ class App(tk.Tk):
             pass
         self.after(150, self.poll)
 
+    # ------------------------------------------------------------ AI road editor
+    def edit_roads(self):
+        try:
+            if not getattr(self, "editor_url", None):
+                self.editor_url = road_editor.start(open_browser=False)
+            import webbrowser
+            webbrowser.open(self.editor_url)
+            self.write_log(f"AI road editor open in your browser at {self.editor_url} (keep this window open while editing). "
+                           "After saving, press Apply road edits.")
+        except Exception as ex:
+            messagebox.showerror("Getaway London", str(ex))
+
     # ------------------------------------------------------------ build
-    def start(self):
+    def start(self, only=None):
         o = self.opts()
         try:
             json.dump(o, open(SETTINGS, "w"), indent=1)
@@ -189,13 +207,17 @@ class App(tk.Tk):
         self.cur_step = 0
         self.bar["value"] = 0
         self.btn.configure(state="disabled")
+        self.apply_btn.configure(state="disabled")
         self.cancel_btn.configure(state="normal")
-        self.write_log("build started: " + ", ".join(f"{k}={v}" for k, v in o.items() if not isinstance(v, str)))
+        if only:
+            self.write_log("applying the AI road edits: rewriting the level files")
+        else:
+            self.write_log("build started: " + ", ".join(f"{k}={v}" for k, v in o.items() if not isinstance(v, str)))
         self.job = pl.Pipeline(o, log=self.log, progress=self.progress)
 
         def work():
             try:
-                self.job.build()
+                self.job.build(only)
                 self.q.put(("end", (True, "Finished. Start BeamNG and pick 'The Getaway: London'.")))
             except pl.Cancelled:
                 self.q.put(("end", (False, "Build cancelled.")))

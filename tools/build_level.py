@@ -3,7 +3,7 @@
 Usage: python -I tools/build_level.py [--visible-collision] [spawnX spawnY]
 Reads build/.../art/shapes/chunks/*.meta.json and writes materials, level objects and info.json.
 """
-import json, os, sys, glob, math, uuid, shutil, subprocess
+import json, os, sys, glob, math, uuid, shutil, subprocess, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LEVEL = "getaway_london"
@@ -80,6 +80,87 @@ for v in mats.values():
     e[1] = max(e[1], ref)
     if needs_opacity(v):
         e[2] = opacity_name(f)
+# Night window glow (tools/build_glow.py): a glow map per facade texture, or per atlas page holding
+# facade textures, black except for the windows. Facades come from tools/survey_facades.py:
+# textures that sit almost entirely on upright faces.
+GLOWDIR = os.path.join(ROOT, "build", "glow")
+FACADE_STATS = os.path.join(ROOT, "build", "facades.json")
+GLOW_NITS = float(os.environ.get("GW_GLOW_NITS", "250"))
+NIGHT_AMB = float(os.environ.get("GW_NIGHT_AMBIENT", "1"))     # night sky glow and ambient light
+facade = set()
+if os.path.exists(FACADE_STATS):
+    for k, (tot, vert, high) in json.load(open(FACADE_STATS)).items():
+        if tot >= 20 and vert >= 0.8 * tot:
+            facade.add("gw_" + k.replace(":", "_"))
+# Floodlit landmarks: texture -> (glow colour, which parts glow, brightness in nits). The London Eye's
+# wheel (white steel; its red band stays dark) glows cool blue-white, its capsules warm white.
+FEATURES = {"gw_teg_7582_0": ([0.55, 0.72, 1.0], "bright", 900),
+            "gw_teg_7584_0": ([1.0, 0.92, 0.8], "all", 700)}
+glow_for = {}      # colour texture file -> glow png file name
+glow_nits = {}     # colour texture file -> brightness, when not GLOW_NITS
+if facade or FEATURES:
+    os.makedirs(GLOWDIR, exist_ok=True)
+    atlas_rects, atlas_size = {}, {}
+    for m in metas:
+        for page in m.get("atlases", {}).values():
+            atlas_rects.setdefault(page["file"], {}).update(page["rects"])
+            atlas_size[page["file"]] = page["size"]
+    gjobs = []
+    stamp = max(os.path.getmtime(FACADE_STATS) if os.path.exists(FACADE_STATS) else 0,
+                os.path.getmtime(os.path.join(ROOT, "tools", "build_glow.py")))
+    for name, v in mats.items():
+        f = v.get("texture")
+        if not f or v.get("collision") or f in glow_for:
+            continue
+        if name in FEATURES and not v.get("atlas"):
+            tint, mode, nits = FEATURES[name]
+            up = os.path.join(TEXUP, f)
+            src = up if os.path.exists(up) else os.path.join(TEXCACHE, f)
+            if not os.path.exists(src):
+                continue
+            gname = f.replace(".color.png", "_glow.color.png")
+            glow_for[f], glow_nits[f] = gname, nits
+            out_png = os.path.join(GLOWDIR, gname)
+            jstamp = os.path.getmtime(os.path.join(ROOT, "tools", "build_glow.py"))
+            if not os.path.exists(out_png) or os.path.getmtime(out_png) < max(jstamp, os.path.getmtime(src)):
+                gjobs.append({"src": src, "out": out_png, "tint": tint, "mode": mode})
+            continue
+        if v.get("alpha_cut") or v.get("alpha_blend"):
+            continue                  # see-through textures (trees, railings, fences) never glow
+        if v.get("atlas"):
+            rects = [list(r) + [zlib.crc32(t.encode()) & 0xFFFF] for t, r in atlas_rects.get(f, {}).items() if t in facade]
+            src, size = os.path.join(ATLASES, f), atlas_size.get(f)
+        else:
+            rects = None if name in facade else []
+            up = os.path.join(TEXUP, f)
+            src, size = (up if os.path.exists(up) else os.path.join(TEXCACHE, f)), None
+        if rects == [] or not os.path.exists(src):
+            continue
+        gname = f.replace(".color.png", "_glow.color.png")
+        glow_for[f] = gname
+        out_png = os.path.join(GLOWDIR, gname)
+        if not os.path.exists(out_png) or os.path.getmtime(out_png) < max(stamp, os.path.getmtime(src)):
+            gjobs.append({"src": src, "out": out_png, "rects": rects, "size": size, "seed": zlib.crc32(name.encode()) & 0xFFFF})
+    if gjobs:
+        N = 6
+        procs = []
+        for k in range(N):
+            part = gjobs[k::N]
+            if not part:
+                continue
+            jf = os.path.join(GLOWDIR, f"jobs{k}.json")
+            json.dump(part, open(jf, "w"))
+            procs.append(subprocess.Popen([BLENDER, "-b", "--factory-startup", "--python",
+                                           os.path.join(ROOT, "tools", "build_glow.py"), "--", jf],
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+        for p_ in procs:
+            o_ = p_.communicate()[0]
+            if "GLOW_OK" not in o_:
+                sys.exit("window glow maps failed: " + o_[-2000:])
+    for f, gname in glow_for.items():
+        sources[dds_name(gname)] = [os.path.join(GLOWDIR, gname), 0, ""]
+print(f"window glow: {len(facade)} facade textures, {len(glow_for)} glow maps")
+
 wanted = set(sources) | {e[2] for e in sources.values() if e[2]}
 for f in os.listdir(TEXOUT):
     if f not in wanted and f != ".texmode":
@@ -129,6 +210,10 @@ for name, v in sorted(mats.items()):
             st["opacityMap"] = f"{VP}/textures/{opacity_name(v['texture'])}"
     else:
         st["baseColorFactor"] = [0.6, 0.6, 0.6, 1]
+    if v.get("texture") in glow_for:          # lit windows, shown only at night (see the City statics)
+        st.update({"emissive": True, "instanceEmissive": True, "emissiveFactor": [1, 1, 1],
+                   "emissiveIntensityNits": glow_nits.get(v["texture"], GLOW_NITS),
+                   "emissiveMap": f"{VP}/textures/{dds_name(glow_for[v['texture']])}"})
     mat = {"name": name, "mapTo": name, "class": "Material", "persistentId": str(uuid.uuid5(uuid.NAMESPACE_DNS, name)),
            "Stages": [st, {}, {}, {}], "version": 1.5, "materialTag0": "getaway"}
     if v.get("double_sided"):
@@ -210,7 +295,7 @@ def pid(s):
 write_items([], [{"name": "MissionGroup", "class": "SimGroup", "persistentId": pid("mg"), "enabled": "1"}])
 write_items(["MissionGroup"], [
     {"name": g, "class": "SimGroup", "persistentId": pid(g), "__parent": "MissionGroup"}
-    for g in ("sky_and_sun", "PlayerDropPoints", "ground", "water", "City", "AIRoads")])
+    for g in ("sky_and_sun", "PlayerDropPoints", "ground", "water", "City", "AIRoads", "NightLights")])
 write_items(["MissionGroup", "water"], [
     {"name": "thames", "class": "WaterPlane", "persistentId": pid("thames"), "__parent": "water",
      "position": [0, 0, WATER_Z], "baseColor": [62, 74, 58, 255], "underwaterColor": [60, 72, 55, 240],
@@ -223,23 +308,47 @@ write_items(["MissionGroup", "water"], [
      "fullReflect": False}])
 
 # Invisible decal roads along the street centrelines: BeamNG builds its navgraph (minimap,
-# navigation, AI traffic) from drivable DecalRoads.
-ROADS = os.path.join(ROOT, "build", "roads.json")
-roads = json.load(open(ROADS))["roads"] if os.path.exists(ROADS) else []
+# navigation, AI traffic) from drivable DecalRoads. The hand-edited network (ai_roads.json, from
+# the road editor) wins over the traced one; each road's class sets how much the AI prefers it.
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import ai_roads
+net, road_src = ai_roads.load()
+roads = [r for r in ai_roads.fill_heights(net)["roads"] if len(r["nodes"]) >= 2]
 write_items(["MissionGroup", "AIRoads"], [
-    {"name": f"airoad_{i}", "class": "DecalRoad", "persistentId": pid(f"airoad{i}"), "__parent": "AIRoads",
-     "position": sh(r["nodes"][0][:3]), "drivability": 1, "improvedSpline": True, "overObjects": True,
-     "material": "gw_ai_invisible", "nodes": [sh(n) for n in r["nodes"]], "oneWay": False, "breakAngle": 3,
-     "textureLength": 5, "renderPriority": 10}
-    for i, r in enumerate(roads) if len(r["nodes"]) >= 2])
-print("ai roads", len(roads))
+    dict({"name": f"airoad_{i}", "class": "DecalRoad", "persistentId": pid(f"airoad{i}"), "__parent": "AIRoads",
+          "position": sh(r["nodes"][0][:3]), "improvedSpline": True, "overObjects": True,
+          "material": "gw_ai_invisible", "nodes": [sh(n) for n in r["nodes"]], "breakAngle": 3,
+          "textureLength": 5, "renderPriority": 10}, **ai_roads.decal_props(r))
+    for i, r in enumerate(roads)])
+print("ai roads", len(roads), "from", "the road editor" if road_src == "edited" else "the traced network")
+
+# Night lighting (tools/night_lights.py): lamps, beacons, signals and shop-window glow, all tagged
+# nightLight so BeamNG switches them on at dusk and off at dawn.
+import night_lights
+lights, lcount = night_lights.build(metas, roads, net.get("grid"), os.path.join(ROOT, "build", "roads_map.png"))
+write_items(["MissionGroup", "NightLights"], [
+    dict(l, name=f"nl_{i}", persistentId=pid(f"nl{i}"), __parent="NightLights", position=sh(l["position"]))
+    for i, l in enumerate(lights)])
+print("night lights", len(lights), lcount)
 write_items(["MissionGroup", "sky_and_sun"], [
     {"name": "theLevelInfo", "class": "LevelInfo", "persistentId": pid("li"), "__parent": "sky_and_sun",
      "canvasClearColor": [0.6, 0.7, 0.8, 1], "fogAtmosphereHeight": 400, "fogColor": [0.62, 0.66, 0.72, 1],
      "fogDensity": 0.0006, "globalEnviromentMap": "BNG_Sky_02_cubemap", "gravity": -9.81, "visibleDistance": 1500},
     {"name": "sunsky", "class": "ScatterSky", "persistentId": pid("sky"), "__parent": "sky_and_sun",
      "position": [0, 0, 100], "azimuth": 200, "brightness": 1, "shadowDistance": 800, "shadowSoftness": 0.2,
-     "texSize": 2048, "useNightCubemap": True, "nightCubemap": "BNG_Sky_Space"},
+     "texSize": 2048,
+     "ambientScaleGradientFile": "art/sky_gradients/default/gradient_ambient.png",
+     "colorizeGradientFile": "art/sky_gradients/default/gradient_colorize.png",
+     "fogScaleGradientFile": "art/sky_gradients/default/gradient_fog.png",
+     "sunScaleGradientFile": "art/sky_gradients/default/gradient_sunscale.png",
+     # Night, set up like BeamNG's own night city (glow_city): no night gradient files, which would
+     # override these colours, and no night cubemap, so the sky itself shows nightColor. London's
+     # night sky glows orange-grey from street and building light reflecting off the haze, and that
+     # glow lights the streets between the lamps. GW_NIGHT_AMBIENT scales it (1 = default).
+     "useNightCubemap": False,
+     "nightColor": [round(NIGHT_AMB * c, 3) for c in (0.26, 0.21, 0.17)] + [1],
+     "nightFogColor": [round(NIGHT_AMB * c, 3) for c in (0.42, 0.30, 0.20)] + [1],
+     "moonEnabled": True, "moonMat": "Moon_Glow_Mat", "moonScale": 0.05, "moonLightColor": [0.55, 0.6, 0.75, 1]},
     {"name": "tod", "class": "TimeOfDay", "persistentId": pid("tod"), "__parent": "sky_and_sun",
      "position": [0, 0, 0], "axisTilt": 23, "dayLength": 1200, "play": False, "startTime": 0.15, "time": 0.15},
 ])
@@ -256,7 +365,10 @@ write_items(["MissionGroup", "ground"], [
 write_items(["MissionGroup", "City"], [
     {"name": m["name"], "class": "TSStatic", "persistentId": pid(m["name"]), "__parent": "City",
      "position": sh(m["origin"]), "shapeName": f"{VP}/{m['name']}.dae",
-     "collisionType": COLLISION, "decalType": COLLISION}
+     "collisionType": COLLISION, "decalType": COLLISION,
+     # BeamNG sets instanceColor to nightEmissiveColor at night and back to black by day; the
+     # window-glow materials (instanceEmissive) multiply their glow by it
+     "instanceColor": [0, 0, 0, 1], "nightEmissive": "1", "nightEmissiveColor": "1 1 1"}
     for m in metas])
 
 # ------------------------------------------------------------------ info.json

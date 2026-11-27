@@ -7,7 +7,7 @@ Steps: rasterise floor triangles at RES m/px -> close small gaps -> thin to a 1 
 (Zhang-Suen) -> trace into polylines between junctions -> prune short spurs -> simplify.
 Each polyline point carries x, y, z and the local street width.
 """
-import sys, os, glob, json, zlib, struct
+import sys, os, glob, json, zlib, struct, math
 import numpy as np
 
 argv = sys.argv[sys.argv.index("--") + 1:]
@@ -243,6 +243,113 @@ for _ in range(4):
     edges = keep
 print("edges after pruning", len(edges))
 
+# ---------------------------------------------------------------- traffic islands
+# A kerbed island splits the carriageway, so the skeleton goes round both sides of it: a little
+# loop that BeamNG treats like a roundabout (U-turns, a wrong-looking minimap). Collapse them:
+#  1. junctions joined by a very short link merge into one (clusters at island corners);
+#  2. two short roads between the same two junctions become one, down the middle;
+#  3. short loops back to the same junction are dropped.
+ISLAND_LINK = 15.0      # m
+ISLAND_PAIR = 150.0     # m, longest road pair treated as going round an island
+ISLAND_GAP = 30.0       # m, widest island
+
+
+def plen(p):
+    a = np.asarray(p, np.float64)
+    return float(np.sum(np.linalg.norm(np.diff(a, axis=0), axis=1))) * RES if len(a) > 1 else 0.0
+
+
+parent = {}
+spread = {}        # group root -> [min row, min col, max row, max col] of its junction centres
+def find(n):
+    while parent.get(n, n) != n:
+        parent[n] = parent.get(parent[n], parent[n]); n = parent[n]
+    return n
+def box(n):
+    c = centre[n[1]]
+    return spread.get(n, [c[0], c[1], c[0], c[1]])
+for a, b, p in sorted(((a, b, p) for a, b, p in edges), key=lambda e: plen(e[2])):
+    if a[0] == "j" and b[0] == "j" and a != b and plen(p) < ISLAND_LINK:
+        ra, rb = find(a), find(b)
+        if ra == rb:
+            continue
+        ba, bb_ = box(ra), box(rb)
+        m = [min(ba[0], bb_[0]), min(ba[1], bb_[1]), max(ba[2], bb_[2]), max(ba[3], bb_[3])]
+        if max(m[2] - m[0], m[3] - m[1]) * RES > ISLAND_LINK * 1.5:
+            continue       # would chain junctions far apart into one: keep them separate
+        parent[rb] = ra
+        spread[ra] = m
+groups = {}
+for n in list(parent):
+    groups.setdefault(find(n), set()).add(n)
+for r, ms in groups.items():
+    ms.add(r)
+    centre[r[1]] = tuple(np.mean([centre[m[1]] for m in ms], axis=0))
+edges = [[find(a), find(b), p] for a, b, p in edges]
+edges = [e for e in edges if not (e[0] == e[1] and plen(e[2]) < ISLAND_LINK)]
+merged_links = sum(len(ms) - 1 for ms in groups.values())
+
+
+def resample(p, n):
+    a = np.asarray(p, np.float64)
+    s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(a, axis=0), axis=1))])
+    t = np.linspace(0, s[-1], n)
+    return np.stack([np.interp(t, s, a[:, 0]), np.interp(t, s, a[:, 1])], 1)
+
+
+pairs_merged = loops_dropped = 0
+for _ in range(10):
+    by = {}
+    for k, (a, b, p) in enumerate(edges):
+        if a != b:
+            by.setdefault(frozenset((a, b)), []).append(k)
+    gone, changed = set(), False
+    for key_, ks in by.items():
+        ks = [k for k in ks if plen(edges[k][2]) < ISLAND_PAIR]
+        if len(ks) < 2:
+            continue
+        k1, k2 = ks[:2]
+        a, b, p1 = edges[k1]
+        p2 = edges[k2][2] if edges[k2][0] == a else edges[k2][2][::-1]
+        n = max(len(p1), len(p2), 2)
+        r1, r2 = resample(p1, n), resample(p2, n)
+        if np.max(np.linalg.norm(r1 - r2, axis=1)) * RES > ISLAND_GAP:
+            continue
+        edges[k1] = [a, b, [tuple(v) for v in (r1 + r2) / 2]]
+        gone.add(k2); changed = True; pairs_merged += 1
+    edges = [e for k, e in enumerate(edges) if k not in gone]
+    if not changed:
+        break
+n0 = len(edges)
+edges = [e for e in edges if not (e[0] == e[1] and plen(e[2]) < 80)]
+loops_dropped = n0 - len(edges)
+print("islands: junctions merged", merged_links, "road pairs merged", pairs_merged, "loops dropped", loops_dropped)
+
+# Pruned spurs leave junctions with only two roads: join those roads into one, so each street is
+# a single long road (fewer pieces to edit, and smoother AI paths).
+for _ in range(200):
+    inc = {}
+    for k, (a, b, _p) in enumerate(edges):
+        inc.setdefault(a, []).append(k)
+        inc.setdefault(b, []).append(k)
+    used, merged = set(), False
+    for n, ks in inc.items():
+        if len(ks) != 2 or ks[0] == ks[1] or ks[0] in used or ks[1] in used:
+            continue
+        e1, e2 = edges[ks[0]], edges[ks[1]]
+        p1, s1 = (e1[2], e1[0]) if e1[1] == n else (e1[2][::-1], e1[1])
+        p2, t2 = (e2[2], e2[1]) if e2[0] == n else (e2[2][::-1], e2[0])
+        if s1 == n or t2 == n:
+            continue
+        edges[ks[0]] = [s1, t2, p1 + p2[1:]]
+        edges[ks[1]] = None
+        used.update(ks)
+        merged = True
+    edges = [e for e in edges if e]
+    if not merged:
+        break
+print("edges after joining", len(edges))
+
 
 def rdp(pts_xy, tol):
     if len(pts_xy) < 3:
@@ -263,6 +370,7 @@ def rdp(pts_xy, tol):
 
 
 roads = []
+dense = []        # each road's full traced line in world metres, for the divided-road check below
 for a, b, path in edges:
     pix = [list(p) for p in path]
     if a[0] == "j":
@@ -288,10 +396,190 @@ for a, b, path in edges:
             n[2] = zs[0]
         n[2] = round(n[2] + 0.05, 2)
     length = float(np.sum(np.linalg.norm(np.diff(xy, axis=0), axis=1)))
-    roads.append({"nodes": nodes, "length": round(length, 1)})
+    # median carriageway width along the whole traced path (not just the kept nodes): the road
+    # editor and build_level.py pick the road's priority and speed from it
+    pw = [dist[int(round(p[0])), int(round(p[1]))] * 2 * RES for p in path[len(path) // 8: len(path) - len(path) // 8 or None]]
+    roads.append({"nodes": nodes, "length": round(length, 1), "width": round(float(np.median(pw)) if pw else 6.0, 1),
+                  "dead_end": a[0] == "e" or b[0] == "e"})
+    dense.append(xy)
 
-json.dump({"res": RES, "roads": roads}, open(OUT_JSON, "w"))
+# ---------------------------------------------------------------- divided roads
+# A road with a central reservation is traced as two lines, one per carriageway. Make each one-way
+# and point it so traffic keeps left (the opposite carriageway on the driver's right), so the AI
+# doesn't drive head-on or across the kerb. A line counts as a carriageway of a divided road when,
+# for most of its length, another line runs alongside it 4-28 m away in the same direction.
+DIV_MIN, DIV_MAX, DIV_SHARE, STEP = 4.0, 28.0, 0.6, 4.0
+samp = []          # (road, x, y, dx, dy)
+for ri, xy in enumerate(dense):
+    if roads[ri]["length"] < 30:
+        continue
+    pts = resample(xy, max(2, int(roads[ri]["length"] / STEP) + 1))
+    d = np.gradient(pts, axis=0)
+    d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+    for (x, y), (dx, dy) in zip(pts[1:-1], d[1:-1]):   # skip the ends (junction approaches)
+        samp.append((ri, x, y, dx, dy))
+cellsz = DIV_MAX
+gridc = {}
+for k, (ri, x, y, dx, dy) in enumerate(samp):
+    gridc.setdefault((int(x // cellsz), int(y // cellsz)), []).append(k)
+votes = {}         # road -> [samples, matched, partner on right, partner on left]
+for k, (ri, x, y, dx, dy) in enumerate(samp):
+    v = votes.setdefault(ri, [0, 0, 0, 0]); v[0] += 1
+    cx, cy = int(x // cellsz), int(y // cellsz)
+    best = None
+    for gx in (cx - 1, cx, cx + 1):
+        for gy in (cy - 1, cy, cy + 1):
+            for j in gridc.get((gx, gy), ()):
+                rj, qx, qy, ex, ey = samp[j]
+                if rj == ri:
+                    continue
+                ox, oy = qx - x, qy - y
+                dd = math.hypot(ox, oy)
+                if not (DIV_MIN <= dd <= DIV_MAX) or abs(dx * ex + dy * ey) < 0.9 or abs(ox * dx + oy * dy) > 0.35 * dd:
+                    continue
+                mx, my = int(((x + qx) / 2 - x0) / RES), int(((y + qy) / 2 - y0) / RES)
+                if 0 <= my < H and 0 <= mx < W and road[my, mx]:
+                    continue          # carriageway between them: one wide road, not two
+                if best is None or dd < best[0]:
+                    best = (dd, ox * dy - oy * dx)    # > 0: partner on the right of travel
+    if best:
+        v[1] += 1
+        v[2 if best[1] > 0 else 3] += 1
+divided = 0
+for ri, (n, m, right, left) in votes.items():
+    if n >= 4 and m >= DIV_SHARE * n:
+        r = roads[ri]
+        r["one_way"] = True
+        if left > right:          # opposite carriageway on the left: we're facing the wrong way
+            r["nodes"].reverse()
+        divided += 1
+print("divided-road carriageways made one-way", divided)
+
+# A reservation too low for the kerb test leaves the carriageways joined, so the road is traced as
+# ONE line down the reservation and the AI drives along its kerb. Spot those (the line's centre is
+# off the carriageway while carriageway lies either side of it) and replace the line with two
+# one-way lines, one per carriageway, keeping left. Their ends stay on the junctions.
+ONEWAY_W = 7.5          # widest one-way carriageway the AI is given (two lanes)
+
+
+def is_road(x, y):
+    px, py = int((x - x0) / RES), int((y - y0) / RES)
+    return 0 <= py < H and 0 <= px < W and bool(road[py, px])
+
+
+def median_offset(xy, length):
+    """(offset to each carriageway centre, carriageway width) if this line runs down a reservation."""
+    pts = resample(xy, max(2, int(length / STEP) + 1))
+    d = np.gradient(pts, axis=0)
+    d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+    hits, total = [], 0
+    for (x, y), (dx, dy) in list(zip(pts, d))[2:-2]:
+        total += 1
+        if is_road(x, y):
+            continue
+        nx, ny = -dy, dx
+        for o in np.arange(1.0, 10.01, 0.5):
+            if is_road(x + nx * o, y + ny * o) and is_road(x - nx * o, y - ny * o):
+                far = o
+                while far < o + 12 and is_road(x + nx * far, y + ny * far):
+                    far += 0.5
+                hits.append((o, far - o))
+                break
+    if total >= 5 and len(hits) >= 0.5 * total:
+        a = np.median([h[0] for h in hits]); cw = np.median([h[1] for h in hits])
+        return float(a + cw / 2), float(cw)
+    return None
+
+
+def split_dual(r, off, cw):
+    """Two one-way copies of road r, off metres either side, travelling on the left."""
+    ns = [list(n) for n in r["nodes"]]
+    xy = np.array([[n[0], n[1]] for n in ns], np.float64)
+    seg = np.linalg.norm(np.diff(xy, axis=0), axis=1)
+    # short taper at each end: add a point 12 m in, so the lines leave the junction promptly
+    for end in (0, 1):
+        if seg.sum() > 30:
+            i, j = (0, 1) if end == 0 else (len(ns) - 1, len(ns) - 2)
+            L = float(np.linalg.norm(xy[j] - xy[i]))
+            if L > 18:
+                t = 12.0 / L
+                p = [ns[i][k] + (ns[j][k] - ns[i][k]) * t for k in range(3)] + [ns[j][3]]
+                ns.insert(1 if end == 0 else len(ns) - 1, p)
+                xy = np.array([[n[0], n[1]] for n in ns], np.float64)
+    w = float(np.clip(cw, 4.0, ONEWAY_W))
+    out = []
+    for side in (1, -1):
+        q = []
+        for i, n in enumerate(ns):
+            if i in (0, len(ns) - 1):
+                q.append(list(n)); continue
+            a, b = xy[i] - xy[i - 1], xy[i + 1] - xy[i]
+            a /= max(np.linalg.norm(a), 1e-9); b /= max(np.linalg.norm(b), 1e-9)
+            t = a + b; t /= max(np.linalg.norm(t), 1e-9)
+            nl = np.array([-t[1], t[0]])
+            m = off / max(0.5, float(nl @ np.array([-a[1], a[0]])))   # keep the gap through bends
+            q.append([round(n[0] + side * nl[0] * m, 2), round(n[1] + side * nl[1] * m, 2), n[2], round(w, 1)])
+        if side == -1:
+            q.reverse()          # the right-hand line runs the other way
+        out.append(dict(r, nodes=q, one_way=True, width=round(w, 1)))
+    return out
+
+
+split_n = 0
+new_roads = []
+for ri, r in enumerate(roads):
+    if not r.get("one_way") and r["length"] >= 40:
+        m = median_offset(dense[ri], r["length"])
+        if m:
+            new_roads += split_dual(r, *m)
+            split_n += 1
+            continue
+    if r.get("one_way"):
+        for n in r["nodes"][1:-1]:
+            n[3] = min(n[3], ONEWAY_W)
+    new_roads.append(r)
+roads = new_roads
+print("single-line roads down a reservation split into two carriageways", split_n)
+
+json.dump({"res": RES, "roads": roads,
+           "grid": {"x0": float(x0), "y0": float(y0), "res": RES, "w": W, "h": H}}, open(OUT_JSON, "w"))
 print("roads", len(roads), "total km", round(sum(r["length"] for r in roads) / 1000, 1))
+
+# ---------------------------------------------------------------- road editor background + heights
+# <out>_map.png: a 1 m/px street map, north up: carriageway, pavements/plazas, and buildings from the
+# occupancy grids, shaded by height. <out>_height.bin: int16 decimetres of the floor height per 1 m
+# cell (row 0 = y0, -32768 = no floor), so the editor can give new or moved road points a height.
+def write_png(path, img):
+    h, w = img.shape[:2]
+    raw = b"".join(b"\x00" + img[i].tobytes() for i in range(h))
+    def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                          + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+base = os.path.splitext(OUT_JSON)[0]
+bg = np.zeros((H, W, 3), np.uint8)
+bg[:] = (24, 30, 40)
+occ_files = sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(FLOORS)), "occupancy", "*.npy")))
+if occ_files:
+    occ = np.concatenate([np.load(f) for f in occ_files]).reshape(-1, 4)
+    OC = 5.0
+    tall = np.zeros((H, W), np.float32)
+    for cx, cy, z0_, z1_ in occ.tolist():
+        if z1_ - z0_ < 3:
+            continue
+        px0 = int((cx * OC - x0) / RES); py0 = int((cy * OC - y0) / RES)
+        sl = (slice(max(py0, 0), max(min(py0 + int(OC / RES), H), 0)), slice(max(px0, 0), max(min(px0 + int(OC / RES), W), 0)))
+        tall[sl] = np.maximum(tall[sl], z1_ - z0_)
+    b = tall > 0
+    shade = np.clip(tall / 40.0, 0, 1)[..., None]
+    bg[b] = (np.array([70, 66, 62]) + shade[b] * np.array([60, 55, 45])).astype(np.uint8)
+bg[floor] = (112, 115, 120)
+bg[road] = (52, 55, 62)
+write_png(base + "_map.png", bg[::-1])
+hz = np.where(floor & (zmap > -1e8), np.clip(np.round(zmap * 10), -32000, 32000), -32768).astype("<i2")
+hz.tofile(base + "_height.bin")
+print("editor map", W, H)
 
 # ---------------------------------------------------------------- debug image (2 m/px, north up)
 S = 2

@@ -42,8 +42,8 @@ TILE_DROP_MATS = {"993": {"gw_teg_19562_0", "gw_teg_19563_0"}}   # the slab's st
 NEW_HUNGERFORD = os.environ.get("GW_NEW_HUNGERFORD", "1") == "1"
 BD_COVER = float(os.environ.get("GW_BD_COVER", "0.5"))  # backdrop pieces with this share of real city under them are dropped (0 = all)
 CARD_AREA = 40.0    # triangles bigger than this keep collision even with see-through textures (skyline cards)
-KERB_MAX = 0.35      # vertical collision faces up to this tall (m) are treated as kerbs
-KERB_RAMP = 2.5      # ramp run per metre of kerb height (2.5 -> about 22 degrees)
+KERB_MAX = 0.6       # vertical collision faces up to this tall (m) are treated as kerbs (and reservations)
+KERB_RAMP = 3.5      # ramp run per metre of kerb height (3.5 -> about 16 degrees)
 COL_REACH = 6.0     # keep collision only within this many metres of a drivable floor
 SMALL_PROP = float(os.environ.get("GW_SMALL_PROP", "1.5"))  # props narrower than this (m) get no collision
 NO_STINGERS = os.environ.get("GW_NO_STINGERS") == "1"      # leave out the police stinger (spike strip) props
@@ -375,6 +375,16 @@ if is_water.any() and fl_files:
         if over_road:
             keep_t[i] = False
             water_dropped += 1
+# The river backdrop tiles carry their own copy of the Thames, drawn at 6.5 m with sloped strips
+# up to 13 m (above the Embankment road; the real river sheet is at about 1 m). It shows up as a
+# flat grey slab beside Hungerford Bridge and along the South Bank. Drop backdrop water that is
+# sloped or more than 3 m up; low, flat backdrop water (river beyond the real city) stays.
+backdrop_water_dropped = 0
+if os.environ.get("GW_BACKDROP", "1") != "0":
+    wz = tri_w[:, :, 2]
+    bad = is_water & backdrop & keep_t & ((wz.max(1) - wz.min(1) > 0.3) | (wz.max(1) > 3.0))
+    keep_t &= ~bad
+    backdrop_water_dropped = int(bad.sum())
 reflection_tris = 0
 wb = None
 wcen = np.zeros((0, 2))
@@ -745,9 +755,17 @@ cut &= np.linalg.norm(np.cross(_t[:, 1] - _t[:, 0], _t[:, 2] - _t[:, 0]), axis=1
 # Props you can drive up (skip ends, plank and trailer ramps): the game's box around them would be
 # a wall at the foot of the slope, so they keep only their visible geometry as collision.
 ramp_props = set()
+skip_props = set()
+SKIP_MAT = "gw_teg_3809"   # the builder's skip texture
+poles = []        # tall thin props (lamp posts, traffic lights, beacons): build_level.py puts night lights on them
 for o in visual:
     if not re.fullmatch(r"o\d+", o.name):
         continue
+    _bb = [o.matrix_world @ Vector(c) for c in o.bound_box]
+    _lo = [min(v[i] for v in _bb) for i in range(3)]; _hi = [max(v[i] for v in _bb) for i in range(3)]
+    if 2.5 < _hi[2] - _lo[2] < 14 and max(_hi[0] - _lo[0], _hi[1] - _lo[1]) < 2.5:
+        poles.append({"name": o.name, "mats": sorted({mat_id(s.material.name) for s in o.material_slots if s.material}),
+                      "lo": [round(v, 2) for v in _lo], "hi": [round(v, 2) for v in _hi]})
     R = o.matrix_world.to_3x3()
     solid = [bool(sl.material) and not (materials.get(mat_id(sl.material.name), {}).get("alpha_cut")
                                         or materials.get(mat_id(sl.material.name), {}).get("alpha_blend"))
@@ -766,6 +784,9 @@ for o in visual:
             sl_area += poly.area * abs(R.determinant()) ** (2 / 3)
     if sl_area >= 1.0:
         ramp_props.add(o.name)
+    if any(sl.material and mat_id(sl.material.name).startswith(SKIP_MAT) for sl in o.material_slots):
+        ramp_props.add(o.name)          # skips: steep ends fail the slope test, but are always jumps
+        skip_props.add(o.name)
 
 cut |= nocol  # small props (bollards, poles, signs): drive-through, since static meshes cannot break
 # On a ramp prop only the ramp itself is solid: drive up the plank and launch, rather than
@@ -889,8 +910,10 @@ if floor_game:
             h = fbvh.ray_cast(Vector((c[0] + s * n[0] * 0.5, c[1] + s * n[1] * 0.5, zb + 1.0)), Vector((0, 0, -1)), 3.0)
             hits.append(h[0].z if h[0] is not None else None)
         if hits[0] is None and hits[1] is None:
-            continue
-        if hits[1] is None or (hits[0] is not None and hits[0] < hits[1]):
+            # no walkable floor either side (central reservations often have none): the face
+            # normal points away from the raised block, i.e. towards the road
+            s = 1.0
+        elif hits[1] is None or (hits[0] is not None and hits[0] < hits[1]):
             s = 1.0
         else:
             s = -1.0
@@ -909,23 +932,25 @@ for b in boxes:
     cps.append(b)
     cms.append(np.full(len(b) // 3, "gw_col_box", dtype=object))
 
-# Ramp props collide only as one invisible kicker per ramp direction: wide, starting flat on the
-# road and curving up to the plank's top edge. The prop itself (planks, skip rims, contents,
-# trailer rails) has no collision at all, so nothing can snag the car before it launches.
-RAMP_EXIT = float(os.environ.get("GW_RAMP_EXIT", "0.45"))    # slope at the lip (about 24 degrees)
-RAMP_WIDTH = float(os.environ.get("GW_RAMP_WIDTH", "3.4"))   # minimum kicker width (m)
+# Ramp props collide only as one invisible hump each: it starts flat on the road, curves up to
+# the ramp's top edge, runs flat across the prop (a skip's rim, a trailer bed) and comes down the far
+# side (mirrored when that end is a ramp too). Drive over it slowly, or launch off the crest at
+# speed. The prop itself (planks, rims, contents, rails) has no collision, so nothing can snag the
+# car, and there's no edge to beach on or empty skip to drop into.
+RAMP_EXIT = float(os.environ.get("GW_RAMP_EXIT", "0.3"))     # slope at the crest (about 17 degrees)
+RAMP_WIDTH = float(os.environ.get("GW_RAMP_WIDTH", "4.5"))   # minimum hump width (m)
 fillets = 0
 if ramp_idx:
-    tri_c = (_t[:, 0] + _t[:, 1] + _t[:, 2]) / 3
     for k in ramp_idx:
         ti = np.where((tobj_k == k) & (_nz > 0.7) & (_nz < 0.985))[0]
-        if len(ti) == 0:
-            continue
         allp = _t[tobj_k == k].reshape(-1, 3)
+        if len(allp) == 0:
+            continue
         base = float(allp[:, 2].min())
         nrm = _c[ti] / np.maximum(np.linalg.norm(_c[ti], axis=1, keepdims=True), 1e-9)
         nrm *= np.sign(nrm[:, 2:3])                          # all facing up
         used = np.zeros(len(ti), bool)
+        ramps = []                                           # (uphill direction, top edge along it, height, run)
         for seed in np.argsort(-np.linalg.norm(_c[ti], axis=1)):   # biggest faces first
             if used[seed]:
                 continue
@@ -948,25 +973,47 @@ if ramp_idx:
             sp, wp = tp[:, :2] @ u, tp[:, :2] @ w
             if (wp.max() - wp.min()) * (sp.max() - sp.min()) < 0.5:
                 continue
-            # A forgiving kicker instead of the steep plank: the lip stays where the plank's top
-            # edge is, the run is stretched so the curve starts flat on the road (no tyre-popping
-            # kink) and steepens to RAMP_EXIT at the lip; RAMP_WIDTH wide, centred on the planks.
-            s_top = float(sp.max())
             H = float(tp[:, 2].max()) - base
             if H < 0.2:
                 continue
-            run = max(2.0 * H / RAMP_EXIT, float(sp.max() - sp.min()))
-            wc = float((wp.min() + wp.max()) / 2)
-            hwid = max(RAMP_WIDTH, float(wp.max() - wp.min()) + 1.0) / 2
-            w0, w1 = wc - hwid, wc + hwid
-            prof = [(s_top - run * (1 - j / 12), base - 0.03 + (H + 0.03) * (j / 12) ** 2) for j in range(13)]
-            tris = []
-            for (sa, za), (sb, zb) in zip(prof[:-1], prof[1:]):
-                P = [np.r_[sa * u + w0 * w, za], np.r_[sa * u + w1 * w, za], np.r_[sb * u + w1 * w, zb], np.r_[sb * u + w0 * w, zb]]
-                tris += [P[0], P[1], P[2], P[0], P[2], P[3], P[0], P[2], P[1], P[0], P[3], P[2]]   # both sides
-            cps.append(np.array(tris, np.float32))
-            cms.append(np.full(len(tris) // 3, "gw_col_floor", dtype=object))
-            fillets += 1
+            ramps.append((u, float(sp.max()), H, max(2.0 * H / RAMP_EXIT, float(sp.max() - sp.min()))))
+        if visual[k].name in skip_props:
+            # a skip: hump along its length from its outline, up one end, flat over the top, down
+            # the other, so it can be taken from either end and never dropped into
+            xy = allp[:, :2]
+            ev, evec = np.linalg.eigh(np.cov((xy - xy.mean(0)).T))
+            u = evec[:, int(np.argmax(ev))]
+            S = xy @ u
+            H = float(allp[:, 2].max()) - base
+            run = run_b = max(2.0 * H / RAMP_EXIT, 3.0)
+            s_top, s_back = float(S.min()), float(S.max())
+        elif ramps:
+            u, s_top, H, run = max(ramps, key=lambda r: r[2])     # the main ramp sets the direction
+            S = allp[:, :2] @ u
+            opp = [r for r in ramps if float(r[0] @ u) < -0.8]
+            if opp:                                              # far end is a ramp too: come down it
+                s_back, run_b = max(-opp[0][1], s_top), opp[0][3]
+            else:                                                # flat over the prop, then a gentle drop
+                s_back, run_b = max(float(S.max()), s_top), max(1.5, H / 0.6)
+        else:
+            continue
+        w = np.array([-u[1], u[0]])
+        Wd = allp[:, :2] @ w
+        w0 = float(Wd.min()) - 0.8; w1 = float(Wd.max()) + 0.8
+        if w1 - w0 < RAMP_WIDTH:
+            wc = (w0 + w1) / 2; w0, w1 = wc - RAMP_WIDTH / 2, wc + RAMP_WIDTH / 2
+        z0, zt = base - 0.03, base + H
+        prof = [(s_top - run * (1 - j / 12), z0 + (H + 0.03) * (j / 12) ** 2) for j in range(13)]
+        if s_back > s_top + 0.05:
+            prof.append((s_back, zt))
+        prof += [(s_back + run_b * (1 - j / 12), z0 + (H + 0.03) * (j / 12) ** 2) for j in range(11, -1, -1)]
+        tris = []
+        for (sa, za), (sb, zb) in zip(prof[:-1], prof[1:]):
+            P = [np.r_[sa * u + w0 * w, za], np.r_[sa * u + w1 * w, za], np.r_[sb * u + w1 * w, zb], np.r_[sb * u + w0 * w, zb]]
+            tris += [P[0], P[1], P[2], P[0], P[2], P[3], P[0], P[2], P[1], P[0], P[3], P[2]]   # both sides
+        cps.append(np.array(tris, np.float32))
+        cms.append(np.full(len(tris) // 3, "gw_col_floor", dtype=object))
+        fillets += 1
 cp = np.concatenate(cps); cmat = np.concatenate(cms)
 col_tris = len(cmat)
 for m in set(cmat):
@@ -1044,7 +1091,7 @@ meta = {
     "name": NAME, "origin": [float(v) for v in origin],
     "bbox_min": [round(float(v), 2) for v in lo], "bbox_max": [round(float(v), 2) for v in hi],
     "visual_tris": int(len(tri_mat)), "collision_tris": int(col_tris),
-    "vertex_colors": has_col, "small_props_no_collision": int(small_props), "stingers_removed": len(stingers), "roadblocks_removed": len(roadblocks), "ramp_props": sorted(ramp_props), "ramp_fillets": fillets, "reflection_tris_removed": reflection_tris, "water_tris_dropped": water_dropped, "cards_removed": cards_removed, "card_dbg": card_dbg, "backdrop": bd_dbg, "kerbs_ramped": kerbs_ramped, "collision_kinds": col_kinds,
+    "vertex_colors": has_col, "small_props_no_collision": int(small_props), "stingers_removed": len(stingers), "roadblocks_removed": len(roadblocks), "ramp_props": sorted(ramp_props), "skip_props": sorted(skip_props), "poles": poles, "ramp_fillets": fillets, "reflection_tris_removed": reflection_tris, "water_tris_dropped": water_dropped, "backdrop_water_dropped": backdrop_water_dropped, "cards_removed": cards_removed, "card_dbg": card_dbg, "backdrop": bd_dbg, "kerbs_ramped": kerbs_ramped, "collision_kinds": col_kinds,
     "materials": materials, "used_materials": [m for m in used_mats if not m.startswith("gw_col_")],
     "atlases": atlases, "atlas_candidates": atlas_candidates, "spawn_candidates": spawn,
 }

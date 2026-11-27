@@ -38,6 +38,40 @@ Check the paths it found, choose your options, and press **Build map**.
 | Install into BeamNG | Links the built mod into `<BeamNG user folder>/mods/unpacked/getaway_london` and clears BeamNG's cache for the map. |
 | Parallel jobs | How many Blender processes run at once. Each one uses about 1.5 GB of RAM. |
 
+### Fixing the AI road network by hand
+
+BeamNG's AI traffic, the minimap and navigation follow an invisible road network. The builder traces it automatically from the streets (carriageway only, pavements left out) and gives each road a type from its width: main road, street, side street or alley. The type sets how much the AI prefers the road and its default speed limit.
+
+The trace isn't perfect, so you can fix it in the road editor:
+
+1. Build the map once.
+2. Press **Edit AI roads**. The editor opens in your web browser, on a street map of the city. Keep the builder window open while you edit.
+3. Fix things up: drag points, drag the ＋ handles to add bends, draw missing roads, delete wrong ones, set one-way streets and their direction, and change road types and speed limits. The keys are listed in the editor's side panel. **Mark checked** helps you track which streets you've been through.
+4. Press **Save**. It writes `ai_roads.json` in the project folder.
+5. Press **Apply road edits** in the builder. It rewrites the level files in under a minute, without a full rebuild.
+
+Roads only connect where they meet end to end, so when you draw or drag onto the middle of a road, the editor splits it there to make a junction. For a bridge or an underpass, hold **Alt** while you drag or draw, so the roads cross without joining.
+
+Roads with a central reservation work best as two one-way carriageways. The tracer does this automatically where it can tell. In the editor, **Dual carriageway** (key C) splits a selected road into two narrow one-way roads that keep left, and **Find divided roads** does it across the whole map.
+
+Once `ai_roads.json` exists, every build uses it instead of the traced network. If the trace improves in a later version, the editor's *Start again from the traced network* button swaps your copy for the new trace (Undo brings yours back until you close the page). You can also run the editor on its own with `python tools/road_editor.py`.
+
+### Night
+
+At dusk BeamNG switches on the map's night lighting, and switches it off again at dawn:
+
+- street lamps on the game's own lamp posts, plus extra lamps along streets that have none;
+- a dim red glow at traffic signals and an amber one on Belisha beacons;
+- warm light spilling from shop fronts onto the pavement;
+- lit windows on building facades, found automatically in the textures (about half of them lit);
+- the London Eye floodlit: the wheel cool blue-white, the capsules warm white;
+- an orange-grey city sky-glow that also dimly lights the streets between the lamps.
+
+Two environment variables, set before a build (or before "Apply road edits"), tune the look:
+
+- `GW_GLOW_NITS`: window glow brightness (default 250);
+- `GW_NIGHT_AMBIENT`: sky glow and ambient light between the lamps (default 1; try 1.5 for brighter, 0.7 for darker).
+
 ### Where BeamNG's user folder is
 
 The builder looks for it automatically:
@@ -76,6 +110,7 @@ python tools/pipeline.py --help
 | `source/` | The unpacked `big*.glb` chunks |
 | `build/` | Everything generated: texture caches, atlases, the mod itself in `build/getaway_london` |
 | `tools/` | The converter scripts. `convert_chunk.py` holds all the clean-up rules |
+| `ai_roads.json` | Your hand-edited AI road network, if you've saved one in the road editor |
 
 You can delete `build/` to start completely fresh.
 

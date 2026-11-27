@@ -17,3 +17,6 @@ tools/realesrgan/
 builder_settings.json
 __pycache__/
 *.pyc
+ai_roads.json
+ai_roads.bak.json
+ai_roads.json.tmp

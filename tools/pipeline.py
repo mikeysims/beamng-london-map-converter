@@ -14,9 +14,10 @@ Steps (each one skips itself when its output is already up to date):
   4 hd          HD textures: match the PCSX2 texture pack by content, AI-upscale the rest
   5 atlases     plan and paint the shared texture atlases
   6 convert     convert every chunk with the chosen options
-  7 roads       AI / minimap road network from the drivable floor
-  8 level       BeamNG level files and DDS textures
-  9 install     link the mod into BeamNG's mods folder and clear BeamNG's cache for the map
+  7 roads       AI / minimap road network from the drivable floor (hand edits: tools/road_editor.py)
+  8 facades     which textures are building facades (lit windows at night)
+  9 level       BeamNG level files, DDS textures, night lights and window glow
+ 10 install     link the mod into BeamNG's mods folder and clear BeamNG's cache for the map
 """
 import os, sys, glob, json, shutil, subprocess, threading, time, zipfile, argparse
 
@@ -411,7 +412,9 @@ class Pipeline:
     def step_roads(self):
         out = os.path.join(BUILD, "roads.json")
         floors = glob.glob(os.path.join(BUILD, "floors", "*.npy"))
-        if os.path.exists(out) and all(os.path.getmtime(f) < os.path.getmtime(out) for f in floors[:5]):
+        script_t = os.path.getmtime(os.path.join(TOOLS, "make_roads.py"))
+        if (os.path.exists(out) and os.path.exists(os.path.join(BUILD, "roads_map.png"))
+                and all(max(os.path.getmtime(f), script_t) < os.path.getmtime(out) for f in floors[:5] or [out])):
             self.log("roads: up to date")
             return
         self.log("roads: tracing the street network")
@@ -419,6 +422,29 @@ class Pipeline:
         self.run([self.o["blender"], "-b", "--factory-startup", "--python", os.path.join(TOOLS, "make_roads.py"), "--",
                   os.path.join(BUILD, "floors"), out, os.path.join(BUILD, "roads_debug.png")], ok_marker="ROADS_OK")
         self.progress("roads", 1, 1)
+
+    def step_facades(self):
+        """Which textures are building facades (for lit windows at night): one survey per chunk."""
+        out = os.path.join(BUILD, "facades.json")
+        sdir = os.path.join(BUILD, "facades")
+        script_t = os.path.getmtime(os.path.join(TOOLS, "survey_facades.py"))
+        if os.path.exists(out) and os.path.getmtime(out) > script_t:
+            self.log("facades: up to date")
+            return
+        os.makedirs(sdir, exist_ok=True)
+        todo = [n for n in self.chunks() if not os.path.exists(os.path.join(sdir, f"big{n}.json"))
+                or os.path.getmtime(os.path.join(sdir, f"big{n}.json")) < script_t]
+        self.log(f"facades: surveying {len(todo)} chunks")
+        self.parallel("facades", todo, lambda n: self.blender(
+            "survey_facades.py", os.path.join(sdir, f"big{n}.json"), os.path.join(SOURCE, f"big{n}.glb"),
+            ok_marker="SURVEY_OK"))
+        tot = {}
+        for f in glob.glob(os.path.join(sdir, "big*.json")):
+            for k, v in json.load(open(f)).items():
+                a = tot.setdefault(k, [0.0, 0.0, 0.0])
+                for i in range(3):
+                    a[i] += v[i]
+        json.dump({k: [round(x, 1) for x in v] for k, v in tot.items()}, open(out, "w"))
 
     def step_level(self):
         self.log("level: writing level files and DDS textures (first time takes a while)")
@@ -463,13 +489,16 @@ class Pipeline:
 
     STEPS = [("source", step_source), ("occupancy", step_occupancy), ("first pass", step_first_pass),
              ("hd textures", step_hd), ("atlases", step_atlases), ("convert", step_convert),
-             ("roads", step_roads), ("level", step_level), ("install", step_install)]
+             ("roads", step_roads), ("facades", step_facades), ("level", step_level), ("install", step_install)]
 
-    def build(self):
-        if not self.o["blender"] or not os.path.exists(self.o["blender"]):
+    def build(self, only=None):
+        """Run every step (each skips itself when up to date), or just the named ones."""
+        if not only and (not self.o["blender"] or not os.path.exists(self.o["blender"])):
             raise RuntimeError("Blender not found. Install Blender 4.2 or newer, or point to blender.exe.")
         t0 = time.time()
         for name, fn in self.STEPS:
+            if only and name not in only:
+                continue
             self.check()
             fn(self)
         self.log(f"done in {(time.time() - t0) / 60:.0f} min")
