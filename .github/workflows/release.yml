@@ -1,0 +1,38 @@
+name: Release
+
+# Push a tag like v1.2.0 to publish the builder. The release holds the builder only:
+# no game data, and never a built map (that is made from Sony's assets).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package the builder
+        run: |
+          name="getaway-london-builder-${GITHUB_REF_NAME}"
+          git archive --format=zip --prefix="${name}/" -o "${name}.zip" HEAD -- . ':!.github' ':!.gitattributes' ':!.gitignore'
+          unzip -l "${name}.zip"
+          echo "ZIP=${name}.zip" >> "$GITHUB_ENV"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ZIP" --title "Getaway London builder $GITHUB_REF_NAME" --generate-notes --notes-file - <<'NOTES'
+          Builds a BeamNG.drive map of central London from your own rip of The Getaway (PS2).
+
+          **Download** `getaway-london-builder-*.zip`, unzip it, then start the builder:
+          - Windows: `Build Getaway London.bat`
+          - macOS: `Build Getaway London.command` (first time: right-click → Open)
+          - Linux: `./build-getaway-london.sh`
+
+          You need Python 3.9+, Blender 4.2+ and the map source (`thegetaway-world.zip`). See the README for details.
+
+          No game assets are included, and the built map is for personal use only: please don't share it.
+          NOTES

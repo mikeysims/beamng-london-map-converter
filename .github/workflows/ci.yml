@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    name: Check scripts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile every Python script
+        shell: bash
+        run: python -m py_compile tools/*.py
+      - name: Builder imports and finds its paths
+        shell: bash
+        run: |
+          python -c "import sys; sys.path.insert(0, 'tools'); import pipeline as p; print('blender:', p.find_blender() or '-'); print('beamng:', p.find_beamng() or '-'); print('esrgan:', p.ESRGAN_URL)"
+          python tools/pipeline.py --help > /dev/null
+      - name: Shell launchers parse
+        if: runner.os != 'Windows'
+        run: |
+          sh -n build-getaway-london.sh
+          sh -n "Build Getaway London.command"
+          sh -n tools/rebuild_all.sh
+          sh -n tools/convert_chunks.sh
+      - name: Launchers are executable
+        if: runner.os != 'Windows'
+        run: test -x build-getaway-london.sh && test -x "Build Getaway London.command"
