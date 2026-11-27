@@ -78,3 +78,14 @@ python tools/pipeline.py --help
 | `tools/` | The converter scripts. `convert_chunk.py` holds all the clean-up rules |
 
 You can delete `build/` to start completely fresh.
+
+## Credits
+
+- **The map rip:** the `big*.glb` chunks come from a tool that extracts The Getaway's city from the PS2 game (the files name it `getaway-tool`). Thanks to its developer, whose work made this project possible.
+- **Code:** written by [Claude](https://www.anthropic.com/claude), Anthropic's AI model, in Claude Code, directed and play-tested by mikeysims.
+- **AI upscaling:** [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) by Xintao Wang et al. (BSD-3-Clause), downloaded at build time.
+- **The Getaway** is © Sony Interactive Entertainment, developed by Team Soho. This project isn't affiliated with or endorsed by Sony or BeamNG.
+
+## Licence
+
+The builder's code is under the [MIT licence](LICENSE). That covers this repository's scripts only, not the game's assets or any map you build from them.
