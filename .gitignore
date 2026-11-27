@@ -1,0 +1,19 @@
+# Game data and everything generated from it: never commit (Sony assets)
+source/
+build/
+download/
+reports/
+logs/
+*.zip
+*.glb
+*.dds
+*.dae
+/1
+
+# Real-ESRGAN is downloaded on first use
+tools/realesrgan/
+
+# local settings
+builder_settings.json
+__pycache__/
+*.pyc
