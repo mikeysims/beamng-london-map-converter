@@ -40,9 +40,11 @@ Check the paths it found, choose your options, and press **Build map**.
 
 ### Fixing the AI road network by hand
 
-BeamNG's AI traffic, the minimap and navigation follow an invisible road network. The builder traces it automatically from the streets (carriageway only, pavements left out) and gives each road a type from its width: main road, street, side street or alley. The type sets how much the AI prefers the road and its default speed limit.
+BeamNG's AI traffic, the minimap and navigation follow an invisible road network. The builder ships with a hand-corrected network (`tools/ai_roads_default.json`): divided roads split into two carriageways, Soho's one-way streets set, and paths through parks removed. Each road has a type (main road, street, side street or alley), which sets how much the AI prefers it and its default speed limit.
 
-The trace isn't perfect, so you can fix it in the road editor:
+Without the shipped file, the builder traces the network automatically from the streets (carriageway only, pavements left out) and picks each road's type from its width.
+
+You can refine the network further in the road editor:
 
 1. Build the map once.
 2. Press **Edit AI roads**. The editor opens in your web browser, on a street map of the city. Keep the builder window open while you edit.
@@ -50,11 +52,13 @@ The trace isn't perfect, so you can fix it in the road editor:
 4. Press **Save**. It writes `ai_roads.json` in the project folder.
 5. Press **Apply road edits** in the builder. It rewrites the level files in under a minute, without a full rebuild.
 
+Tick **Road textures from above** (key T) to swap the street map for a top-down render of the map's own textures, so you can read lane markings, arrows and one-way signs. The builder's *aerial* step renders it once, in about 7 minutes.
+
 Roads only connect where they meet end to end, so when you draw or drag onto the middle of a road, the editor splits it there to make a junction. For a bridge or an underpass, hold **Alt** while you drag or draw, so the roads cross without joining.
 
 Roads with a central reservation work best as two one-way carriageways. The tracer does this automatically where it can tell. In the editor, **Dual carriageway** (key C) splits a selected road into two narrow one-way roads that keep left, and **Find divided roads** does it across the whole map.
 
-Once `ai_roads.json` exists, every build uses it instead of the traced network. If the trace improves in a later version, the editor's *Start again from the traced network* button swaps your copy for the new trace (Undo brings yours back until you close the page). You can also run the editor on its own with `python tools/road_editor.py`.
+Once `ai_roads.json` exists, every build uses it instead of the shipped network. If a later version ships a better network, the editor's *Start again from the shipped network* button swaps your copy for it. *Start again from the traced network* does the same with the raw trace. Undo brings yours back until you close the page. You can also run the editor on its own with `python tools/road_editor.py`.
 
 ### Night
 

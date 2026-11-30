@@ -320,7 +320,7 @@ write_items(["MissionGroup", "AIRoads"], [
           "material": "gw_ai_invisible", "nodes": [sh(n) for n in r["nodes"]], "breakAngle": 3,
           "textureLength": 5, "renderPriority": 10}, **ai_roads.decal_props(r))
     for i, r in enumerate(roads)])
-print("ai roads", len(roads), "from", "the road editor" if road_src == "edited" else "the traced network")
+print("ai roads", len(roads), "from", {"edited": "your road editor edits", "default": "the shipped hand-corrected network"}.get(road_src, "the traced network"))
 
 # Night lighting (tools/night_lights.py): lamps, beacons, signals and shop-window glow, all tagged
 # nightLight so BeamNG switches them on at dusk and off at dawn.

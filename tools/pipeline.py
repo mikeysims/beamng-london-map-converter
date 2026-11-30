@@ -16,8 +16,9 @@ Steps (each one skips itself when its output is already up to date):
   6 convert     convert every chunk with the chosen options
   7 roads       AI / minimap road network from the drivable floor (hand edits: tools/road_editor.py)
   8 facades     which textures are building facades (lit windows at night)
-  9 level       BeamNG level files, DDS textures, night lights and window glow
- 10 install     link the mod into BeamNG's mods folder and clear BeamNG's cache for the map
+  9 aerial      top-down road texture tiles for the road editor's overlay (once; about 10 minutes)
+ 10 level       BeamNG level files, DDS textures, night lights and window glow
+ 11 install     link the mod into BeamNG's mods folder and clear BeamNG's cache for the map
 """
 import os, sys, glob, json, shutil, subprocess, threading, time, zipfile, argparse
 
@@ -446,6 +447,29 @@ class Pipeline:
                     a[i] += v[i]
         json.dump({k: [round(x, 1) for x in v] for k, v in tot.items()}, open(out, "w"))
 
+    def step_aerial(self):
+        """Top-down road texture tiles for the AI road editor's overlay (tools/render_aerial.py)."""
+        adir = os.path.join(BUILD, "aerial")
+        parts, tiles = os.path.join(adir, "parts"), os.path.join(adir, "tiles")
+        script_t = os.path.getmtime(os.path.join(TOOLS, "render_aerial.py"))
+        done = os.path.join(adir, "rendered")          # one stamp file per rendered chunk
+        os.makedirs(done, exist_ok=True)
+        todo = [n for n in self.chunks() if not os.path.exists(os.path.join(done, f"big{n}"))
+                or os.path.getmtime(os.path.join(done, f"big{n}")) < script_t]
+        index = os.path.join(tiles, "index.json")
+        if not todo and os.path.exists(index):
+            self.log("aerial: up to date")
+            return
+        self.log(f"aerial: rendering {len(todo)} chunks from above for the road editor")
+
+        def one(n):
+            for f in glob.glob(os.path.join(parts, f"*__big{n}.png")):
+                os.remove(f)
+            self.blender("render_aerial.py", "render", parts, os.path.join(SOURCE, f"big{n}.glb"), ok_marker="AERIAL_OK")
+            open(os.path.join(done, f"big{n}"), "w").close()
+        self.parallel("aerial", todo, one)
+        self.blender("render_aerial.py", "merge", parts, tiles, ok_marker="AERIAL_OK")
+
     def step_level(self):
         self.log("level: writing level files and DDS textures (first time takes a while)")
         self.progress("level", 0, 1)
@@ -489,7 +513,7 @@ class Pipeline:
 
     STEPS = [("source", step_source), ("occupancy", step_occupancy), ("first pass", step_first_pass),
              ("hd textures", step_hd), ("atlases", step_atlases), ("convert", step_convert),
-             ("roads", step_roads), ("facades", step_facades), ("level", step_level), ("install", step_install)]
+             ("roads", step_roads), ("facades", step_facades), ("aerial", step_aerial), ("level", step_level), ("install", step_install)]
 
     def build(self, only=None):
         """Run every step (each skips itself when up to date), or just the named ones."""

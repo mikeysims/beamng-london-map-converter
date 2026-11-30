@@ -112,6 +112,7 @@
     <section>
       <h2>Show</h2>
       <label class="chk"><input type="checkbox" id="showMap" checked> Street map underneath</label>
+      <label class="chk" id="aerialRow" title="T: the map's own road textures seen from above, to spot one-way arrows and lane markings"><input type="checkbox" id="showAerial"> Road textures from above <kbd>T</kbd></label>
       <label class="chk"><input type="checkbox" id="showWidth" checked> Road widths (when zoomed in)</label>
       <label class="chk"><input type="checkbox" id="dimChecked"> Dim roads marked checked</label>
       <div class="row small" id="legend" style="margin-top:6px"></div>
@@ -135,6 +136,7 @@
         <tr><td><kbd>S</kbd> / <kbd>J</kbd></td><td>Split at the point under the pointer / join two roads</td></tr>
         <tr><td><kbd>C</kbd></td><td>Turn the selected road into a dual carriageway (two one-way roads, keeping left)</td></tr>
         <tr><td><kbd>M</kbd></td><td>Mark checked (to track your progress)</td></tr>
+        <tr><td><kbd>T</kbd></td><td>Show the road textures from above (one-way arrows, lane markings)</td></tr>
         <tr><td><kbd>F</kbd></td><td>Zoom to the whole map, or to the selection</td></tr>
         <tr><td><kbd>Esc</kbd></td><td>Cancel drawing / clear selection</td></tr>
       </table>
@@ -142,6 +144,7 @@
     </section>
 
     <section>
+      <button id="resetDefault" hidden>Start again from the shipped network…</button>
       <button id="reset">Start again from the traced network…</button>
     </section>
   </aside>
@@ -511,17 +514,56 @@ function arrows(r, color) {
   }
 }
 
+// ------------------------------------------------------------------ road textures from above
+// Tiles rendered by tools/render_aerial.py: level 0 is 128 m at 0.25 m a pixel, level 1 512 m at
+// 1 m a pixel. Loaded on demand for the visible area and kept.
+let aerial = null;                        // index.json, with a Set of tile keys per level
+const tileCache = new Map();
+function aerialTile(l, tx, ty) {
+  const key = `${l}/${tx}_${ty}`;
+  let im = tileCache.get(key);
+  if (!im) {
+    im = new Image(); im.onload = redraw; im.src = `/aerial/${key}.jpg`;
+    tileCache.set(key, im);
+    if (tileCache.size > 900) tileCache.delete(tileCache.keys().next().value);
+  }
+  return im.complete && im.naturalWidth ? im : null;
+}
+function paintAerial() {
+  if (!aerial || !$("showAerial").checked) return;
+  const l = view.s >= 1.2 ? 0 : 1, lv = aerial.levels[l], T = lv.size;
+  const vb = visibleBox();
+  const x0 = Math.floor(vb[0] / T), x1 = Math.floor(vb[2] / T), y0 = Math.floor(vb[1] / T), y1 = Math.floor(vb[3] / T);
+  if ((x1 - x0 + 1) * (y1 - y0 + 1) > 400) return;
+  ctx.imageSmoothingEnabled = true;
+  for (let tx = x0; tx <= x1; tx++) for (let ty = y0; ty <= y1; ty++) {
+    if (!lv.have.has(`${tx}_${ty}`)) continue;
+    let im = aerialTile(l, tx, ty);
+    const [sx, sy] = toS(tx * T, (ty + 1) * T), size = T * view.s;
+    if (!im && l === 0) {                  // sharper tile still loading: show the coarse one meanwhile
+      const c = aerialTile(1, Math.floor(tx / 4), Math.floor(ty / 4));
+      if (c) {
+        const q = c.naturalWidth / 4, i = tx - Math.floor(tx / 4) * 4, j = 3 - (ty - Math.floor(ty / 4) * 4);
+        ctx.drawImage(c, i * q, j * q, q, q, sx, sy, size + 0.5, size + 0.5);
+      }
+      continue;
+    }
+    if (im) ctx.drawImage(im, sx, sy, size + 0.5, size + 0.5);
+  }
+}
+
 function paint() {
   queued = false;
   const W = cv.clientWidth, H = cv.clientHeight;
   ctx.fillStyle = "#181e28"; ctx.fillRect(0, 0, W, H);
-  if (img && grid && $("showMap").checked) {
+  if (img && grid && $("showMap").checked && !(aerial && $("showAerial").checked)) {
     const [sx, sy] = toS(grid.x0, grid.y0 + grid.h * grid.res);
     ctx.imageSmoothingEnabled = view.s < 2;
     ctx.globalAlpha = 0.9;
     ctx.drawImage(img, sx, sy, grid.w * grid.res * view.s, grid.h * grid.res * view.s);
     ctx.globalAlpha = 1;
   }
+  paintAerial();
   const vb = visibleBox(), pad = 30 / view.s;
   const vis = roads.filter(r => { const b = bb(r); return b[2] >= vb[0] - pad && b[0] <= vb[2] + pad && b[3] >= vb[1] - pad && b[1] <= vb[3] + pad; });
   const dim = $("dimChecked").checked;
@@ -853,8 +895,9 @@ function buildPanel() {
   $("toolDraw").onclick = () => setTool("draw");
   $("save").onclick = save;
   $("undo").onclick = undo; $("redo").onclick = redo;
-  for (const id of ["showMap", "showWidth", "dimChecked"]) $(id).onchange = redraw;
+  for (const id of ["showMap", "showAerial", "showWidth", "dimChecked"]) $(id).onchange = redraw;
   $("reset").onclick = resetToTraced;
+  $("resetDefault").onclick = resetToDefault;
   $("dual").onclick = dualSelected;
   $("findDual").onclick = findDivided;
   $("narrow").onclick = narrowOneWays;
@@ -911,6 +954,7 @@ window.addEventListener("keydown", e => {
   else if (k === "j") joinSelected();
   else if (k === "m") toggleChecked();
   else if (k === "c") dualSelected();
+  else if (k === "t" && aerial) { $("showAerial").checked = !$("showAerial").checked; redraw(); }
   else if (k >= "1" && k <= "4") {
     const c = Object.keys(CLASSES)[+k - 1];
     if (sel.size) setCls(c); else { lastCls = c; if (tool === "draw") setTool("draw"); }
@@ -945,12 +989,24 @@ async function resetToTraced() {
   refresh();
 }
 
+async function resetToDefault() {
+  if (!confirm("Replace the whole network with the hand-corrected one that ships with the builder? You can still undo this until you close the page.")) return;
+  const j = await (await fetch("/api/default")).json();
+  if (j.error) return say(j.error, true);
+  pushUndo();
+  roads = j.roads; sel.clear(); hover = null;
+  say("Replaced with the shipped network. Save to keep it.");
+  refresh();
+}
+
 async function init() {
   try {
     const j = await (await fetch("/api/roads")).json();
     if (j.error) throw new Error(j.error);
     roads = j.roads; grid = j.grid; CLASSES = j.classes; source = j.source;
-    $("info").textContent = (source === "edited" ? "Your edited network" : "The automatically traced network (not edited yet)") + ` · ${roads.length} roads`;
+    $("info").textContent = ({edited: "Your edited network", default: "The hand-corrected network that ships with the builder"}[source]
+                             || "The automatically traced network (not edited yet)") + ` · ${roads.length} roads`;
+    $("resetDefault").hidden = !j.has_default;
     buildPanel();
     const dr = loadDraft();
     if (dr && dr.roads && dr.roads.length) {
@@ -968,6 +1024,18 @@ async function init() {
       const im = new Image();
       im.onload = () => { img = im; redraw(); };
       im.src = "/map.png";
+    }
+    try {
+      const a = await (await fetch("/aerial/index.json")).json();
+      if (a.levels) {
+        for (const lv of a.levels) lv.have = new Set(lv.tiles.map(t => `${t[0]}_${t[1]}`));
+        aerial = a;
+      }
+    } catch (ex) { }
+    if (!aerial) {
+      $("showAerial").disabled = true;
+      $("aerialRow").title = "Not rendered yet: run a build (the aerial step) to make the road textures view.";
+      $("aerialRow").classList.add("muted");
     }
   } catch (ex) {
     $("loading").textContent = "Couldn't load the road network: " + ex.message;

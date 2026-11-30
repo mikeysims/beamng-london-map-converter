@@ -3,6 +3,9 @@
 build/roads.json   traced automatically by make_roads.py (rebuilt whenever the floors change)
 ai_roads.json      your hand-edited network from the road editor (tools/road_editor.py). When it
                    exists, the level uses it instead of the traced one, so edits survive rebuilds.
+tools/ai_roads_default.json
+                   the hand-corrected network that ships with the builder (divided roads, one-way
+                   streets, park paths removed). Used when you haven't saved your own.
 
 Each road: {"nodes": [[x, y, z, width], ...], "cls": class, "oneWay": bool, "speed": mph or 0}.
 A one-way road runs in node order (first node to last). speed 0 lets BeamNG pick a limit from
@@ -13,6 +16,7 @@ import os, json, array
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GENERATED = os.path.join(ROOT, "build", "roads.json")
 EDITED = os.path.join(ROOT, "ai_roads.json")
+DEFAULT = os.path.join(ROOT, "tools", "ai_roads_default.json")
 HEIGHTS = os.path.join(ROOT, "build", "roads_height.bin")
 MPH = 0.44704
 
@@ -50,13 +54,26 @@ def generated():
     return {"roads": out, "grid": d.get("grid")}
 
 
+def shipped():
+    """The hand-corrected network that ships with the builder, or None."""
+    if not os.path.exists(DEFAULT):
+        return None
+    d = json.load(open(DEFAULT))
+    if os.path.exists(GENERATED):
+        d["grid"] = json.load(open(GENERATED)).get("grid") or d.get("grid")
+    return d
+
+
 def load():
-    """(network, source): the hand-edited network when there is one, else the traced one."""
+    """(network, source): your edited network, else the shipped one, else the traced one."""
     if os.path.exists(EDITED):
         d = json.load(open(EDITED))
         if os.path.exists(GENERATED):
             d.setdefault("grid", json.load(open(GENERATED)).get("grid"))
         return d, "edited"
+    d = shipped()
+    if d is not None:
+        return d, "default"
     if os.path.exists(GENERATED):
         return generated(), "generated"
     return {"roads": [], "grid": None}, "none"

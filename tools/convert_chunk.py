@@ -937,10 +937,33 @@ for b in boxes:
 # side (mirrored when that end is a ramp too). Drive over it slowly, or launch off the crest at
 # speed. The prop itself (planks, rims, contents, rails) has no collision, so nothing can snag the
 # car, and there's no edge to beach on or empty skip to drop into.
-RAMP_EXIT = float(os.environ.get("GW_RAMP_EXIT", "0.3"))     # slope at the crest (about 17 degrees)
-RAMP_WIDTH = float(os.environ.get("GW_RAMP_WIDTH", "4.5"))   # minimum hump width (m)
+RAMP_EXIT = float(os.environ.get("GW_RAMP_EXIT", "0.5"))     # slope at the crest (about 27 degrees)
+RAMP_WIDTH = float(os.environ.get("GW_RAMP_WIDTH", "3.0"))   # minimum hump width (m)
+RAMP_MARGIN = 0.3    # hump top this much wider than the prop on each side
+RAMP_SIDE = 1.0      # slope of the ramp's sides (45 degrees) down to the road
 fillets = 0
+ramp_info = {}
 if ramp_idx:
+    # the road under each hump: its ends must sit flush on the real ground, which is often sloped
+    # or lower than the prop's own base (a skip on a pavement, a street on a hill); a hump started
+    # at the prop's base height would stand up like a wall where it meets a lower road
+    _gf = vp[cm == "gw_col_floor"].reshape(-1, 3)
+    gbvh = BVHTree.FromPolygons(_gf.tolist(), [(i, i + 1, i + 2) for i in range(0, len(_gf), 3)],
+                                all_triangles=True) if len(_gf) else None
+
+    def ground_at(x, y, ztop, fallback):
+        if gbvh is None:
+            return fallback
+        h = gbvh.ray_cast(Vector((float(x), float(y), ztop + 1.5)), Vector((0, 0, -1)), ztop + 1.5 - fallback + 4.0)
+        return float(h[0].z) if h[0] is not None else fallback
+
+    # walls a hump must not run into: buildings, railings, other props' boxes
+    _wl = [vp[cm == "gw_col_wall"].reshape(-1, 3)] + [b.reshape(-1, 3) for b in boxes]
+    _wl = np.concatenate(_wl) if sum(len(x) for x in _wl) else np.zeros((0, 3))
+    wbvh = BVHTree.FromPolygons(_wl.tolist(), [(i, i + 1, i + 2) for i in range(0, len(_wl), 3)],
+                                all_triangles=True) if len(_wl) else None
+
+    under = np.zeros(len(vp), bool)
     for k in ramp_idx:
         ti = np.where((tobj_k == k) & (_nz > 0.7) & (_nz < 0.985))[0]
         allp = _t[tobj_k == k].reshape(-1, 3)
@@ -999,21 +1022,99 @@ if ramp_idx:
             continue
         w = np.array([-u[1], u[0]])
         Wd = allp[:, :2] @ w
-        w0 = float(Wd.min()) - 0.8; w1 = float(Wd.max()) + 0.8
+        w0 = float(Wd.min()) - RAMP_MARGIN; w1 = float(Wd.max()) + RAMP_MARGIN
         if w1 - w0 < RAMP_WIDTH:
             wc = (w0 + w1) / 2; w0, w1 = wc - RAMP_WIDTH / 2, wc + RAMP_WIDTH / 2
-        z0, zt = base - 0.03, base + H
-        prof = [(s_top - run * (1 - j / 12), z0 + (H + 0.03) * (j / 12) ** 2) for j in range(13)]
-        if s_back > s_top + 0.05:
-            prof.append((s_back, zt))
-        prof += [(s_back + run_b * (1 - j / 12), z0 + (H + 0.03) * (j / 12) ** 2) for j in range(11, -1, -1)]
+        zt = base + H
+        ws = list(np.linspace(w0, w1, max(3, int(np.ceil((w1 - w0) / 0.5)) + 1)))
+        # the run follows the drop to the road at that end, and swings up to 32 degrees off the
+        # prop's axis to miss a wall in the way (skips often stand at an angle beside a building);
+        # with no room for a ramp in any direction, that end just ends
+        mid_w = (w0 + w1) / 2
+        rel = [wv - mid_w for wv in ws]
+        ends = []
+        pieces = [(s_top * u + mid_w * w, u, [(t, 1.0) for t in
+                   list(np.arange(0.0, s_back - s_top - 0.25, 0.5)) + [max(s_back - s_top, 0.0)]])]
+        for s0, out in ((s_top, -u), (s_back, u)):
+            E = s0 * u + mid_w * w
+            g_end = min(ground_at(*(s0 * u + wv * w), zt, base) for wv in (w0, w1))
+            want = (max(2.0 * (zt - g_end) / RAMP_EXIT, 3.0) if visual[k].name in skip_props
+                    else (run if s0 == s_top else run_b))
+            best = None
+            for ang in (0, 8, -8, 16, -16, 24, -24, 32, -32):
+                a_ = np.radians(ang)
+                d = np.array([out[0] * np.cos(a_) - out[1] * np.sin(a_), out[0] * np.sin(a_) + out[1] * np.cos(a_)])
+                e = np.array([-d[1], d[0]])
+                free = want
+                if wbvh is not None:
+                    # down the middle only: a pillar of the building beside it can clip the edge
+                    for lat in (-0.6, 0.0, 0.6):
+                        o = E + e * lat
+                        hit = wbvh.ray_cast(Vector((float(o[0]), float(o[1]), g_end + 0.6)),
+                                            Vector((float(d[0]), float(d[1]), 0.0)), want + 0.5)
+                        # only a real wall stops a ramp (a building, rising well above the prop);
+                        # planks and rubble baked into the street are cleared from under the hump
+                        if hit[0] is not None and _wl[hit[2] * 3:hit[2] * 3 + 3, 2].max() > zt + 0.5:
+                            free = min(free, hit[3] - 0.5)
+                if best is None or free > best[0] + 0.5:
+                    best = (free, d)
+                if free >= want:
+                    break
+            free, d = best
+            r = want if free >= want else (free if free >= 3.0 else 0.25)
+            if r < 1.0:
+                d = out
+            ends.append([round(float(r), 1), int(round(np.degrees(np.arctan2(out[0] * d[1] - out[1] * d[0], out @ d))))])
+            # rows from just inside the prop's end (overlapping the top, so a turned ramp leaves
+            # no gap at its corner) out to the road: flat on the road, curving up to the top
+            rows_ = [(-0.6, 1.0)] + [(r * (1 - j / 12), (j / 12) ** 2) for j in range(12, -1, -1)]
+            pieces.append((E, d, rows_))
         tris = []
-        for (sa, za), (sb, zb) in zip(prof[:-1], prof[1:]):
-            P = [np.r_[sa * u + w0 * w, za], np.r_[sa * u + w1 * w, za], np.r_[sb * u + w1 * w, zb], np.r_[sb * u + w0 * w, zb]]
-            tris += [P[0], P[1], P[2], P[0], P[2], P[3], P[0], P[2], P[1], P[0], P[3], P[2]]   # both sides
+        for E, d, rows_ in pieces:
+            e = np.array([-d[1], d[0]])
+            # every point sits on the real ground under it, and the sides slope down to the road
+            # instead of standing up as a wall: brushing the edge lifts a wheel, it doesn't stop the car
+            grid = []
+            for t, f in rows_:
+                pts = []
+                core = []
+                for lv in rel:
+                    q = E + d * t + e * lv
+                    g = ground_at(*q, zt, base)
+                    core.append(g - 0.03 + (zt + 0.03 - g) * f)
+                    pts.append(np.r_[q, core[-1]])
+                for side, i in ((-1, 0), (1, -1)):
+                    q = E + d * t + e * rel[i]
+                    # beside the prop itself the edge stands where you can see the prop's side
+                    skirt = 0.05 if f >= 1.0 else max(core[i] - ground_at(*q, zt, base), 0.0) / RAMP_SIDE + 0.05
+                    qo = q + e * side * skirt
+                    p_ = np.r_[qo, min(ground_at(*qo, zt, base) - 0.03, core[i])]
+                    pts = [p_] + pts if side < 0 else pts + [p_]
+                grid.append(pts)
+            # one-sided, every face pointing up (or outwards on the steep sides)
+            for ra, rb in zip(grid[:-1], grid[1:]):
+                for i in range(len(ra) - 1):
+                    P = [ra[i], ra[i + 1], rb[i + 1], rb[i]]
+                    for tri in ((P[0], P[1], P[2]), (P[0], P[2], P[3])):
+                        n = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+                        ln_ = float(np.linalg.norm(n))
+                        if ln_ < 1e-9:
+                            continue
+                        side_ = (sum(tri)[:2] / 3 - E) @ e
+                        flip = n[2] < 0 if abs(n[2]) / ln_ > 0.2 else float(n[:2] @ e) * side_ < 0
+                        tris += [tri[0], tri[2], tri[1]] if flip else list(tri)
+            # nothing under the hump may poke through it: planks, rubble and kerbs inside its
+            # footprint and no taller than the prop lose their collision (the hump is the surface)
+            ts = [t for t, _ in rows_]
+            _t2 = (vp[:, :, :2] - E) @ d; _l2 = (vp[:, :, :2] - E) @ e
+            under |= ((_t2 >= min(ts) - 0.1) & (_t2 <= max(ts) + 0.1) & (_l2 >= rel[0] - 1.0) & (_l2 <= rel[-1] + 1.0)
+                      & (vp[:, :, 2] <= zt + 0.3)).all(1)
         cps.append(np.array(tris, np.float32))
         cms.append(np.full(len(tris) // 3, "gw_col_floor", dtype=object))
         fillets += 1
+        ramp_info[visual[k].name] = ends               # [run (m), turn (degrees)] at each end
+    cps[0] = vp[~under].reshape(-1, 3)
+    cms[0] = cm[~under]
 cp = np.concatenate(cps); cmat = np.concatenate(cms)
 col_tris = len(cmat)
 for m in set(cmat):
@@ -1091,7 +1192,7 @@ meta = {
     "name": NAME, "origin": [float(v) for v in origin],
     "bbox_min": [round(float(v), 2) for v in lo], "bbox_max": [round(float(v), 2) for v in hi],
     "visual_tris": int(len(tri_mat)), "collision_tris": int(col_tris),
-    "vertex_colors": has_col, "small_props_no_collision": int(small_props), "stingers_removed": len(stingers), "roadblocks_removed": len(roadblocks), "ramp_props": sorted(ramp_props), "skip_props": sorted(skip_props), "poles": poles, "ramp_fillets": fillets, "reflection_tris_removed": reflection_tris, "water_tris_dropped": water_dropped, "backdrop_water_dropped": backdrop_water_dropped, "cards_removed": cards_removed, "card_dbg": card_dbg, "backdrop": bd_dbg, "kerbs_ramped": kerbs_ramped, "collision_kinds": col_kinds,
+    "vertex_colors": has_col, "small_props_no_collision": int(small_props), "stingers_removed": len(stingers), "roadblocks_removed": len(roadblocks), "ramp_props": sorted(ramp_props), "skip_props": sorted(skip_props), "poles": poles, "ramp_fillets": fillets, "ramp_info": ramp_info, "reflection_tris_removed": reflection_tris, "water_tris_dropped": water_dropped, "backdrop_water_dropped": backdrop_water_dropped, "cards_removed": cards_removed, "card_dbg": card_dbg, "backdrop": bd_dbg, "kerbs_ramped": kerbs_ramped, "collision_kinds": col_kinds,
     "materials": materials, "used_materials": [m for m in used_mats if not m.startswith("gw_col_")],
     "atlases": atlases, "atlas_candidates": atlas_candidates, "spawn_candidates": spawn,
 }
