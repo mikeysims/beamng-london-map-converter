@@ -21,6 +21,11 @@ def load_settings():
         s.update(json.load(open(SETTINGS)))
     except (OSError, ValueError):
         pass
+    if s.get("small_prop_collision") and "prop_mode" not in s:     # settings from before v1.4
+        s["prop_mode"] = "solid"
+    s.pop("small_prop_collision", None)
+    if s.get("prop_mode") == "physics":                              # v1.4 test builds
+        s["prop_mode"] = "physics3"
     if not s["blender"] or not os.path.exists(s["blender"]):
         s["blender"] = pl.find_blender()
     if not s["beamng"]:
@@ -66,7 +71,6 @@ class App(tk.Tk):
         opts.pack(fill="x", **pad)
         checks = [("hd", "HD textures (texture pack where it matches, AI upscale for the rest)"),
                   ("upscale_rest", "AI-upscale textures the pack doesn't cover (needs a Vulkan GPU)"),
-                  ("small_prop_collision", "Collision on small props (posts, bollards, bins, signs)"),
                   ("stingers", "Keep the police stingers (spike strips)"),
                   ("roadblocks", "Keep the red concrete road-block slabs"),
                   ("backdrop_cleanup", "Remove the PS2 river backdrop boards (recommended)"),
@@ -75,6 +79,18 @@ class App(tk.Tk):
             self.v[key] = tk.BooleanVar(value=bool(self.s[key]))
             ttk.Checkbutton(opts, text=label, variable=self.v[key], command=self.sync).grid(row=r, column=0, columnspan=3, sticky="w", padx=6)
         self.upscale_cb = opts.grid_slaves(row=1, column=0)[0]
+        # lamp posts, bollards, railings and cones: solid, drive-through, or moveable near you
+        props = ttk.Frame(opts)
+        props.grid(row=len(checks), column=0, columnspan=3, sticky="w", padx=6, pady=(2, 0))
+        ttk.Label(props, text="Street props (lamp posts, bollards, railings, cones):").pack(side="left")
+        self.v["prop_mode"] = tk.StringVar(value=self.s.get("prop_mode", "physics1"))
+        for val, label in (("solid", "Solid"), ("passthrough", "Drive through"), ("physics1", "Physics 1"),
+                           ("physics2", "Physics 2"), ("physics3", "Physics 3")):
+            ttk.Radiobutton(props, text=label, value=val, variable=self.v["prop_mode"]).pack(side="left", padx=(8, 0))
+        ttk.Label(opts, text="Physics: the props near you can be hit and knocked over. 1: bollards and cones (big lamps "
+                             "solid, the rest drive-through). 2: also small lamp posts and railings. 3: everything. 2 and 3 are experimental and can be slow",
+                  foreground="#777", wraplength=640, justify="left").grid(row=len(checks) + 1, column=0, columnspan=3, sticky="w", padx=26)
+        checks = checks + [None, None]
         ttk.Label(opts, text="Parallel jobs").grid(row=len(checks), column=0, sticky="w", padx=6, pady=(4, 6))
         self.v["jobs"] = tk.IntVar(value=int(self.s["jobs"]))
         ttk.Spinbox(opts, from_=1, to=max(2, os.cpu_count() or 4), width=5, textvariable=self.v["jobs"]).grid(

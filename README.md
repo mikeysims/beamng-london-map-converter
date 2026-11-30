@@ -31,7 +31,7 @@ Check the paths it found, choose your options, and press **Build map**.
 |---|---|
 | HD textures | Uses the texture pack's HD version wherever a pack texture matches a map texture. Untick it for the original PS2 textures, which give a smaller, faster build. |
 | AI-upscale the rest | Textures the pack doesn't cover get a 2× Real-ESRGAN upscale. |
-| Collision on small props | Gives posts, bollards, bins and signs collision. It's off by default so you don't snag on every lamp post. |
+| Street props | What lamp posts, bollards, railings and cones do when you hit them. **Solid**: they collide like walls. **Drive through**: small props have no collision, so you don't snag on every lamp post. **Physics 1, 2, 3**: near you they become real moveable props that bend and snap off. Level 1 (the default) does bollards and cones (big street lamps stay solid, the rest drive-through). Levels 2 and 3 are experimental and can be too slow to play: level 2 adds the smaller lamp posts and railings, and level 3 adds everything, including the big street lamps. The physics levels also build a second mod, `getaway_props`, with the props on their own (look under "Getaway London" in the vehicle list). Like the map, it's built from your copy of the game and is for personal use only. |
 | Keep the police stingers | Untick it to leave the spike strips out. |
 | Keep the road-block slabs | Untick it to remove the red concrete slabs that close off roads, so those streets become drivable. |
 | Remove the PS2 river backdrop | The PS2 drew cardboard-cutout skylines along the Thames for its short draw distance. This option removes them and keeps the bridges, the London Eye and County Hall. |
@@ -86,16 +86,21 @@ Routes live in `tools/bus_routes.json`. Each route lists the points it drives th
 
 At dusk BeamNG switches on the map's night lighting, and switches it off again at dawn:
 
-- street lamps on the game's own lamp posts, plus extra lamps along streets that have none;
+- sodium-orange street lamps on the game's own lamp posts, plus extra lamps along streets that have none;
 - a dim red glow at traffic signals and an amber one on Belisha beacons;
 - warm light spilling from shop fronts onto the pavement;
-- lit windows on building facades, found automatically in the textures (about half of them lit);
+- floodlit facades, brighter at street level and fading into the dark higher up;
+- lit windows on building facades, found automatically in the textures. Each building gets its own light: amber homes and pubs, warm white, offices lit floor by floor in cool or blue-white light, or a mix;
 - the London Eye floodlit: the wheel cool blue-white, the capsules warm white;
-- an orange-grey city sky-glow that also dimly lights the streets between the lamps.
+- Big Ben and the Palace of Westminster floodlit gold, with the clock faces lit;
+- the Thames bridges lit in their own colours: Westminster teal under the arches, the Golden Jubilee footbridges at Hungerford cool white, Waterloo a violet line along the deck, the Blackfriars rail bridge blue and white, and London Bridge washed red to violet to blue. Their positions and colours are in `BRIDGES` in `tools/night_lights.py`;
+- a deep navy night sky with a warm haze, which also dimly lights the streets between the lamps.
+
+To change the mix of building lights, edit `MOODS` in `tools/build_glow.py`.
 
 Two environment variables, set before a build (or before "Apply road edits"), tune the look:
 
-- `GW_GLOW_NITS`: window glow brightness (default 250);
+- `GW_GLOW_NITS`: facade and window glow brightness (default 200);
 - `GW_NIGHT_AMBIENT`: sky glow and ambient light between the lamps (default 1; try 1.5 for brighter, 0.7 for darker).
 
 ### Where BeamNG's user folder is
@@ -125,7 +130,7 @@ The window just wraps `tools/pipeline.py`, which you can also run directly. Use 
 
 ```
 python tools/pipeline.py --source thegetaway-world.zip --pack SCUS-97133.zip
-python tools/pipeline.py --no-hd --no-stingers --no-roadblocks --small-prop-collision
+python tools/pipeline.py --no-hd --no-stingers --no-roadblocks --props physics1
 python tools/pipeline.py --help
 ```
 

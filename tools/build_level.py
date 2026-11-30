@@ -80,22 +80,31 @@ for v in mats.values():
     e[1] = max(e[1], ref)
     if needs_opacity(v):
         e[2] = opacity_name(f)
-# Night window glow (tools/build_glow.py): a glow map per facade texture, or per atlas page holding
-# facade textures, black except for the windows. Facades come from tools/survey_facades.py:
+# Night facade glow (tools/build_glow.py): a glow map per facade texture, or per atlas page holding
+# facade textures, black except on the facades: floodlit stone and lit windows. Facades come from tools/survey_facades.py:
 # textures that sit almost entirely on upright faces.
 GLOWDIR = os.path.join(ROOT, "build", "glow")
 FACADE_STATS = os.path.join(ROOT, "build", "facades.json")
-GLOW_NITS = float(os.environ.get("GW_GLOW_NITS", "250"))
+GLOW_NITS = float(os.environ.get("GW_GLOW_NITS", "200"))
 NIGHT_AMB = float(os.environ.get("GW_NIGHT_AMBIENT", "1"))     # night sky glow and ambient light
 facade = set()
+facade_high = {}   # facade texture -> share of its wall area more than 3 m up (upper floors glow less)
 if os.path.exists(FACADE_STATS):
     for k, (tot, vert, high) in json.load(open(FACADE_STATS)).items():
         if tot >= 20 and vert >= 0.8 * tot:
             facade.add("gw_" + k.replace(":", "_"))
+            facade_high["gw_" + k.replace(":", "_")] = round(high / vert, 3) if vert else 0.5
 # Floodlit landmarks: texture -> (glow colour, which parts glow, brightness in nits). The London Eye's
 # wheel (white steel; its red band stays dark) glows cool blue-white, its capsules warm white.
 FEATURES = {"gw_teg_7582_0": ([0.55, 0.72, 1.0], "bright", 900),
             "gw_teg_7584_0": ([1.0, 0.92, 0.8], "all", 700)}
+# The Palace of Westminster floodlit gold, and Big Ben's clock faces lit warm white (10217 is the
+# clock stage and belfry). Textures found by where they sit in the rip; all are used only there.
+PALACE_GOLD = [1.0, 0.72, 0.36]
+FEATURES["gw_teg_10217_0"] = (PALACE_GOLD, "clock", 400)
+for _t in (10218, 10219, 10214, 10220, 10210, 10213, 17791, 17792, 17793, 17794, 17795, 17796,
+           17694, 17695, 17263, 18074, 18075):
+    FEATURES["gw_teg_%d_0" % _t] = (PALACE_GOLD, "flood", 400)
 glow_for = {}      # colour texture file -> glow png file name
 glow_nits = {}     # colour texture file -> brightness, when not GLOW_NITS
 if facade or FEATURES:
@@ -128,7 +137,10 @@ if facade or FEATURES:
         if v.get("alpha_cut") or v.get("alpha_blend"):
             continue                  # see-through textures (trees, railings, fences) never glow
         if v.get("atlas"):
-            rects = [list(r) + [zlib.crc32(t.encode()) & 0xFFFF] for t, r in atlas_rects.get(f, {}).items() if t in facade]
+            # facades, and floodlit landmarks packed into atlases (their colour and mode ride along)
+            rects = [list(r) + [zlib.crc32(t.encode()) & 0xFFFF, facade_high.get(t, 0.5)]
+                     + (list(FEATURES[t][:2]) if t in FEATURES else [])
+                     for t, r in atlas_rects.get(f, {}).items() if t in facade or t in FEATURES]
             src, size = os.path.join(ATLASES, f), atlas_size.get(f)
         else:
             rects = None if name in facade else []
@@ -140,7 +152,8 @@ if facade or FEATURES:
         glow_for[f] = gname
         out_png = os.path.join(GLOWDIR, gname)
         if not os.path.exists(out_png) or os.path.getmtime(out_png) < max(stamp, os.path.getmtime(src)):
-            gjobs.append({"src": src, "out": out_png, "rects": rects, "size": size, "seed": zlib.crc32(name.encode()) & 0xFFFF})
+            gjobs.append({"src": src, "out": out_png, "rects": rects, "size": size, "seed": zlib.crc32(name.encode()) & 0xFFFF,
+                          "high": facade_high.get(name, 0.5)})
     if gjobs:
         N = 6
         procs = []
@@ -295,7 +308,7 @@ def pid(s):
 write_items([], [{"name": "MissionGroup", "class": "SimGroup", "persistentId": pid("mg"), "enabled": "1"}])
 write_items(["MissionGroup"], [
     {"name": g, "class": "SimGroup", "persistentId": pid(g), "__parent": "MissionGroup"}
-    for g in ("sky_and_sun", "PlayerDropPoints", "ground", "water", "City", "AIRoads", "NightLights", "BusStops")])
+    for g in ("sky_and_sun", "PlayerDropPoints", "ground", "water", "City", "AIRoads", "NightLights", "BusStops", "StreetProps")])
 write_items(["MissionGroup", "water"], [
     {"name": "thames", "class": "WaterPlane", "persistentId": pid("thames"), "__parent": "water",
      "position": [0, 0, WATER_Z], "baseColor": [62, 74, 58, 255], "underwaterColor": [60, 72, 55, 240],
@@ -350,11 +363,11 @@ write_items(["MissionGroup", "sky_and_sun"], [
      "fogScaleGradientFile": "art/sky_gradients/default/gradient_fog.png",
      "sunScaleGradientFile": "art/sky_gradients/default/gradient_sunscale.png",
      # Night, set up like BeamNG's own night city (glow_city): no night gradient files, which would
-     # override these colours, and no night cubemap, so the sky itself shows nightColor. London's
-     # night sky glows orange-grey from street and building light reflecting off the haze, and that
-     # glow lights the streets between the lamps. GW_NIGHT_AMBIENT scales it (1 = default).
+     # override these colours, and no night cubemap, so the sky itself shows nightColor: a deep
+     # dusk navy, which also lights the streets dimly between the sodium-orange lamps, with a warm
+     # haze low down (the fog) from street and building light. GW_NIGHT_AMBIENT scales it (1 = default).
      "useNightCubemap": False,
-     "nightColor": [round(NIGHT_AMB * c, 3) for c in (0.26, 0.21, 0.17)] + [1],
+     "nightColor": [round(NIGHT_AMB * c, 3) for c in (0.14, 0.18, 0.30)] + [1],
      "nightFogColor": [round(NIGHT_AMB * c, 3) for c in (0.42, 0.30, 0.20)] + [1],
      "moonEnabled": True, "moonMat": "Moon_Glow_Mat", "moonScale": 0.05, "moonLightColor": [0.55, 0.6, 0.75, 1]},
     {"name": "tod", "class": "TimeOfDay", "persistentId": pid("tod"), "__parent": "sky_and_sun",
@@ -378,6 +391,47 @@ write_items(["MissionGroup", "City"], [
      # window-glow materials (instanceEmissive) multiply their glow by it
      "instanceColor": [0, 0, 0, 1], "nightEmissive": "1", "nightEmissiveColor": "1 1 1"}
     for m in metas])
+
+# ------------------------------------------------------------------ street props
+# With a "Real physics" prop level (GW_PROP_MODE=physics1..3) the lamp posts, bollards, railings and
+# cones props_mod.py placed, up to that level's tier (props.py), are left out of the chunks. Each
+# place gets a static stand-in (gwp_<n>, no collision), and getaway_props.json lists them for the
+# script that swaps in the moveable props near the player (tools/mod/lua/ge/extensions/getawayLondon/props.lua).
+PROP_MODE = os.environ.get("GW_PROP_MODE", "physics1")
+PROP_LEVEL = 3 if PROP_MODE == "physics" else int(PROP_MODE[-1]) if PROP_MODE.startswith("physics") and PROP_MODE[-1:].isdigit() else 0
+PROPS = os.path.join(ROOT, "build", "props")
+PSHAPES = os.path.join(LDIR, "art", "shapes", "props")
+PJSON = os.path.join(LDIR, "getaway_props.json")
+shutil.rmtree(PSHAPES, ignore_errors=True)
+if os.path.exists(PJSON):
+    os.remove(PJSON)
+nprops = 0
+if PROP_LEVEL and os.path.exists(os.path.join(PROPS, "placements.json")):
+    pl = json.load(open(os.path.join(PROPS, "placements.json")))
+    shutil.copytree(os.path.join(PROPS, "shapes"), PSHAPES)
+    PVP = f"/levels/{LEVEL}/art/shapes/props"
+    pm = {}
+    for f in glob.glob(os.path.join(PSHAPES, "*.materials.json")):
+        for k, m in json.load(open(f)).items():
+            for st in m["Stages"]:
+                if "baseColorMap" in st:
+                    st["baseColorMap"] = f"{PVP}/{st['baseColorMap']}"
+            m["persistentId"] = str(uuid.uuid5(uuid.NAMESPACE_DNS, k))
+            pm[k] = m
+        os.remove(f)
+    json.dump(pm, open(os.path.join(PSHAPES, "main.materials.json"), "w"), indent=1)
+    items, places = [], []
+    tier = lambda k: pl["kinds"].get(k, {}).get("tier", 1)
+    for i, (kid, x, y, z, yaw, _chunk, _obj) in enumerate((c for c in pl["copies"] if tier(c[0]) <= PROP_LEVEL), 1):
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        items.append({"name": f"gwp_{i}", "class": "TSStatic", "persistentId": pid(f"gwp{i}"), "__parent": "StreetProps",
+                      "position": sh([x, y, z]), "rotationMatrix": [c, s_, 0, -s_, c, 0, 0, 0, 1],
+                      "shapeName": f"{PVP}/{kid}.dae", "collisionType": "None", "decalType": "None"})
+        places.append([kid] + sh([x, y, z]) + [yaw])
+    write_items(["MissionGroup", "StreetProps"], items)
+    json.dump({"kinds": {k: v for k, v in pl["kinds"].items() if tier(k) <= PROP_LEVEL}, "copies": places}, open(PJSON, "w"))
+    nprops = len(places)
+print(f"street props: {PROP_MODE}" + (f", {nprops} moveable" if nprops else ""))
 
 # ------------------------------------------------------------------ info.json
 info = {

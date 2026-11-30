@@ -51,6 +51,21 @@ STINGER_MATS = ("teg:20470", "teg:20471")
 NO_ROADBLOCKS = os.environ.get("GW_NO_ROADBLOCKS") == "1"  # leave out the red concrete road-block slabs
 ROADBLOCK_MATS = ("teg:5863",)
 REMOVE_MATS = (STINGER_MATS if NO_STINGERS else ()) + (ROADBLOCK_MATS if NO_ROADBLOCKS else ())
+# "Real physics" street props (levels 1-3): the copies props_mod.py placed (build/props/drop.json,
+# object -> tier) at or below the level leave the chunk; the level puts a static stand-in in each
+# place and a script swaps in the moveable prop near you. Tier 0 (thinned-out cones) just goes.
+# Above the level, big street lamps (tier 3) stay solid and the rest (tier 2) are drive-through.
+_mode = os.environ.get("GW_PROP_MODE", "")
+PROP_LEVEL = 3 if _mode == "physics" else int(_mode[-1]) if _mode.startswith("physics") and _mode[-1:].isdigit() else 0
+MOVEABLE, PROP_TIER = set(), {}
+if PROP_LEVEL:
+    _drop = os.path.join(os.path.dirname(TEX_DIR), "props", "drop.json")
+    if os.path.exists(_drop):
+        _d = json.load(open(_drop)).get(NAME, {})
+        if isinstance(_d, list):           # drop.json from before the levels
+            _d = {o: 1 for o in _d}
+        MOVEABLE = {o for o, t in _d.items() if t <= PROP_LEVEL}
+        PROP_TIER = {o: t for o, t in _d.items() if t > PROP_LEVEL}
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=SRC)
@@ -239,7 +254,7 @@ if REMOVE_MATS:
                 stingers.add(o.name)
             elif any(m.startswith(ROADBLOCK_MATS) for m in ms) and NO_ROADBLOCKS:
                 roadblocks.add(o.name)
-removed_props = stingers | roadblocks
+removed_props = stingers | roadblocks | MOVEABLE
 for o in bpy.context.scene.objects:
     if o.type != "MESH":
         continue
@@ -261,6 +276,9 @@ def is_small_prop(o):
     """Game props are objects named o<id>; bollards, posts, signs etc. are thin."""
     if not re.fullmatch(r"o\d+(_box\d+_all_col)?", o.name):
         return False
+    t = PROP_TIER.get(o.name.split("_")[0])
+    if t:                                  # a street prop that isn't moveable at this physics level
+        return t < 3
     w = [o.matrix_world @ Vector(c) for c in o.bound_box]
     return max(max(p.x for p in w) - min(p.x for p in w), max(p.y for p in w) - min(p.y for p in w)) < SMALL_PROP
 
@@ -788,6 +806,15 @@ for o in visual:
         ramp_props.add(o.name)          # skips: steep ends fail the slope test, but are always jumps
         skip_props.add(o.name)
 
+# moveable lamp posts left the chunk, but still get their night lights (build_level.py)
+for o in bpy.context.scene.objects:
+    if o.type == "MESH" and o.name in MOVEABLE:
+        _bb = [o.matrix_world @ Vector(c) for c in o.bound_box]
+        _lo = [min(v[i] for v in _bb) for i in range(3)]; _hi = [max(v[i] for v in _bb) for i in range(3)]
+        if 2.5 < _hi[2] - _lo[2] < 14 and max(_hi[0] - _lo[0], _hi[1] - _lo[1]) < 2.5:
+            poles.append({"name": o.name, "mats": sorted({mat_id(s.material.name) for s in o.material_slots if s.material}),
+                          "lo": [round(v, 2) for v in _lo], "hi": [round(v, 2) for v in _hi]})
+
 cut |= nocol  # small props (bollards, poles, signs): drive-through, since static meshes cannot break
 # On a ramp prop only the ramp itself is solid: drive up the plank and launch, rather than
 # snagging on the skip's walls and contents or the trailer's side rails at the top.
@@ -941,6 +968,13 @@ RAMP_EXIT = float(os.environ.get("GW_RAMP_EXIT", "0.5"))     # slope at the cres
 RAMP_WIDTH = float(os.environ.get("GW_RAMP_WIDTH", "3.0"))   # minimum hump width (m)
 RAMP_MARGIN = 0.3    # hump top this much wider than the prop on each side
 RAMP_SIDE = 1.0      # slope of the ramp's sides (45 degrees) down to the road
+# skips stand on the pavement right beside the road: their hump hugs the skip (a car's wheels still
+# fit on it), and its sides come down steeper and no further out than this, so cars driving past on
+# the road don't clip the edge and flip
+SKIP_WIDTH = float(os.environ.get("GW_SKIP_RAMP_WIDTH", "2.1"))
+SKIP_MARGIN = 0.1
+SKIP_SIDE = 2.0      # about 63 degrees
+SKIP_FLARE = 0.4     # the sides reach at most this far out (m)
 fillets = 0
 ramp_info = {}
 if ramp_idx:
@@ -1022,9 +1056,12 @@ if ramp_idx:
             continue
         w = np.array([-u[1], u[0]])
         Wd = allp[:, :2] @ w
-        w0 = float(Wd.min()) - RAMP_MARGIN; w1 = float(Wd.max()) + RAMP_MARGIN
-        if w1 - w0 < RAMP_WIDTH:
-            wc = (w0 + w1) / 2; w0, w1 = wc - RAMP_WIDTH / 2, wc + RAMP_WIDTH / 2
+        is_skip = visual[k].name in skip_props
+        margin, min_w = (SKIP_MARGIN, SKIP_WIDTH) if is_skip else (RAMP_MARGIN, RAMP_WIDTH)
+        side_slope, flare = (SKIP_SIDE, SKIP_FLARE) if is_skip else (RAMP_SIDE, 1e9)
+        w0 = float(Wd.min()) - margin; w1 = float(Wd.max()) + margin
+        if w1 - w0 < min_w:
+            wc = (w0 + w1) / 2; w0, w1 = wc - min_w / 2, wc + min_w / 2
         zt = base + H
         ws = list(np.linspace(w0, w1, max(3, int(np.ceil((w1 - w0) / 0.5)) + 1)))
         # the run follows the drop to the road at that end, and swings up to 32 degrees off the
@@ -1086,7 +1123,8 @@ if ramp_idx:
                 for side, i in ((-1, 0), (1, -1)):
                     q = E + d * t + e * rel[i]
                     # beside the prop itself the edge stands where you can see the prop's side
-                    skirt = 0.05 if f >= 1.0 else max(core[i] - ground_at(*q, zt, base), 0.0) / RAMP_SIDE + 0.05
+                    skirt = 0.05 if f >= 1.0 else min(max(core[i] - ground_at(*q, zt, base), 0.0) / side_slope,
+                                                      flare) + 0.05
                     qo = q + e * side * skirt
                     p_ = np.r_[qo, min(ground_at(*qo, zt, base) - 0.03, core[i])]
                     pts = [p_] + pts if side < 0 else pts + [p_]
@@ -1192,7 +1230,7 @@ meta = {
     "name": NAME, "origin": [float(v) for v in origin],
     "bbox_min": [round(float(v), 2) for v in lo], "bbox_max": [round(float(v), 2) for v in hi],
     "visual_tris": int(len(tri_mat)), "collision_tris": int(col_tris),
-    "vertex_colors": has_col, "small_props_no_collision": int(small_props), "stingers_removed": len(stingers), "roadblocks_removed": len(roadblocks), "ramp_props": sorted(ramp_props), "skip_props": sorted(skip_props), "poles": poles, "ramp_fillets": fillets, "ramp_info": ramp_info, "reflection_tris_removed": reflection_tris, "water_tris_dropped": water_dropped, "backdrop_water_dropped": backdrop_water_dropped, "cards_removed": cards_removed, "card_dbg": card_dbg, "backdrop": bd_dbg, "kerbs_ramped": kerbs_ramped, "collision_kinds": col_kinds,
+    "vertex_colors": has_col, "small_props_no_collision": int(small_props), "moveable_props": len(MOVEABLE), "stingers_removed": len(stingers), "roadblocks_removed": len(roadblocks), "ramp_props": sorted(ramp_props), "skip_props": sorted(skip_props), "poles": poles, "ramp_fillets": fillets, "ramp_info": ramp_info, "reflection_tris_removed": reflection_tris, "water_tris_dropped": water_dropped, "backdrop_water_dropped": backdrop_water_dropped, "cards_removed": cards_removed, "card_dbg": card_dbg, "backdrop": bd_dbg, "kerbs_ramped": kerbs_ramped, "collision_kinds": col_kinds,
     "materials": materials, "used_materials": [m for m in used_mats if not m.startswith("gw_col_")],
     "atlases": atlases, "atlas_candidates": atlas_candidates, "spawn_candidates": spawn,
 }

@@ -2,7 +2,7 @@
 
 Used by the window (tools/gw_builder.py) and also runnable on its own:
   python tools/pipeline.py --source thegetaway-world.zip [--pack SCUS-97133.zip] [--no-hd]
-                           [--small-prop-collision] [--no-stingers] [--no-roadblocks] [--no-backdrop-cleanup]
+                           [--props solid|passthrough|physics1|physics2|physics3] [--no-stingers] [--no-roadblocks] [--no-backdrop-cleanup]
                            [--blender PATH] [--beamng PATH] [--jobs 6] [--no-install]
 
 Needs Python 3.9+ and Blender 4.2 or newer (tested with 5.2). Everything else is in tools/.
@@ -13,12 +13,13 @@ Steps (each one skips itself when its output is already up to date):
   3 first pass  convert every chunk once: extracts textures, drivable floors, atlas candidates
   4 hd          HD textures: match the PCSX2 texture pack by content, AI-upscale the rest
   5 atlases     plan and paint the shared texture atlases
-  6 convert     convert every chunk with the chosen options
-  7 roads       AI / minimap road network from the drivable floor (hand edits: tools/road_editor.py)
-  8 facades     which textures are building facades (lit windows at night)
-  9 aerial      top-down road texture tiles for the road editor's overlay (once; about 10 minutes)
- 10 level       BeamNG level files, DDS textures, night lights and window glow
- 11 install     link the mod into BeamNG's mods folder and clear BeamNG's cache for the map
+  6 props       moveable street props: find every lamp post, bollard, railing and cone, build the props mod
+  7 convert     convert every chunk with the chosen options
+  8 roads       AI / minimap road network from the drivable floor (hand edits: tools/road_editor.py)
+  9 facades     which textures are building facades (lit windows at night)
+ 10 aerial      top-down road texture tiles for the road editor's overlay (once; about 10 minutes)
+ 11 level       BeamNG level files, DDS textures, night lights and window glow
+ 12 install     link the mod into BeamNG's mods folder and clear BeamNG's cache for the map
 """
 import os, sys, glob, json, shutil, subprocess, threading, time, zipfile, argparse
 
@@ -28,6 +29,11 @@ BUILD = os.path.join(ROOT, "build")
 SOURCE = os.path.join(ROOT, "source")
 LEVEL = "getaway_london"
 MOD = os.path.join(BUILD, LEVEL)
+PROPS_MOD = os.path.join(BUILD, "getaway_props")      # the moveable street props (tools/props.py)
+PROPS = os.path.join(BUILD, "props")
+# street props: solid, drive-through, or moveable near you at three levels (tools/props.py tiers):
+#   physics1 bollards and cones, physics2 also small lamp posts and railings, physics3 everything
+PROP_MODES = ("solid", "passthrough", "physics1", "physics2", "physics3")
 CHUNKS = os.path.join(MOD, "levels", LEVEL, "art", "shapes", "chunks")
 TEXCACHE = os.path.join(BUILD, "texcache")
 TEXUP = os.path.join(BUILD, "texcache_up")
@@ -41,7 +47,7 @@ NO_WINDOW = 0x08000000 if IS_WIN else 0   # CREATE_NO_WINDOW: no console flashin
 
 DEFAULTS = {
     "source": "", "pack": "", "blender": "", "beamng": "",
-    "hd": True, "upscale_rest": True, "small_prop_collision": False, "stingers": True, "roadblocks": True,
+    "hd": True, "upscale_rest": True, "prop_mode": "physics1", "stingers": True, "roadblocks": True,
     "backdrop_cleanup": True, "jobs": max(1, min(6, (os.cpu_count() or 4) - 2)), "install": True,
 }
 
@@ -136,6 +142,12 @@ def fetch_esrgan(log):
 class Pipeline:
     def __init__(self, opts, log=print, progress=None):
         self.o = dict(DEFAULTS, **opts)
+        if "prop_mode" not in opts and opts.get("small_prop_collision"):   # settings from before v1.4
+            self.o["prop_mode"] = "solid"
+        if self.o["prop_mode"] == "physics":                                # settings from v1.4 test builds
+            self.o["prop_mode"] = "physics3"
+        if self.o["prop_mode"] not in PROP_MODES:
+            self.o["prop_mode"] = "physics1"
         self.log = log
         self.progress = progress or (lambda step, done, total: None)
         self.cancelled = False
@@ -161,7 +173,8 @@ class Pipeline:
         e = dict(os.environ)
         e["GW_BLENDER"] = self.o["blender"]
         e["GW_NO_HD"] = "0" if self.o["hd"] else "1"
-        e["GW_SMALL_PROP"] = "0" if self.o["small_prop_collision"] else "1.5"
+        e["GW_SMALL_PROP"] = "0" if self.o["prop_mode"] == "solid" else "1.5"
+        e["GW_PROP_MODE"] = self.o["prop_mode"]
         e["GW_NO_STINGERS"] = "0" if self.o["stingers"] else "1"
         e["GW_NO_ROADBLOCKS"] = "0" if self.o["roadblocks"] else "1"
         e["GW_BACKDROP"] = "1" if self.o["backdrop_cleanup"] else "0"
@@ -392,6 +405,32 @@ class Pipeline:
             cand |= set(json.load(open(f)).get("atlas_candidates", {}))
         return len(cand - rects), len(cand)
 
+    def step_props(self):
+        """Moveable street props: find every copy of each design, build the props mod."""
+        tools = [os.path.join(TOOLS, f) for f in ("props.py", "props_scan.py", "props_mod.py")]
+        stamp = max(os.path.getmtime(f) for f in tools)
+        scan = os.path.join(PROPS, "scan")
+        done = os.path.join(PROPS, "placements.json")
+        n = self.chunks()
+        scanned = glob.glob(os.path.join(scan, "*.json"))
+        scan_ok = len(scanned) >= len(n) and min(os.path.getmtime(f) for f in scanned) > max(os.path.getmtime(tools[0]), os.path.getmtime(tools[1]))
+        if scan_ok and os.path.exists(done) and os.path.getmtime(done) > stamp and os.path.isdir(os.path.join(PROPS_MOD, "vehicles")):
+            self.log("props: up to date")
+            return
+        if not scan_ok:
+            self.log("props: finding lamp posts, bollards, railings and cones")
+            shutil.rmtree(scan, ignore_errors=True)
+            os.makedirs(scan, exist_ok=True)
+            batches = [n[i:i + 12] for i in range(0, len(n), 12)]
+            logs = os.path.join(ROOT, "logs")
+            self.parallel("props", list(range(len(batches))), lambda b: self.blender(
+                "props_scan.py", scan, *[os.path.join(SOURCE, f"big{k}.glb") for k in batches[b]],
+                logfile=os.path.join(logs, f"props_scan{b}.log"), ok_marker="SCAN_OK"))
+        out = self.blender("props_mod.py", scan, TEXCACHE, TEXUP, CHUNKS, PROPS, PROPS_MOD, ok_marker="PROPS_OK")
+        for line in out.splitlines():
+            if line.startswith("PROPS_OK"):
+                self.log("  props: " + line[9:].split(";")[0] + " placed")
+
     def step_convert(self):
         self.log("convert: all chunks with the chosen options")
         self.convert_all("convert", self.env())
@@ -510,9 +549,29 @@ class Pipeline:
         cache = os.path.join(user, "temp", "levels", LEVEL)
         shutil.rmtree(cache, ignore_errors=True)
         self.log(f"install: mod linked at {dest}; BeamNG cache for the map cleared")
+        if os.path.isdir(os.path.join(PROPS_MOD, "vehicles")):
+            self.link(PROPS_MOD, os.path.join(user, "mods", "unpacked", "getaway_props"))
+            self.log("install: street props mod linked (Getaway London props in the vehicle list)")
+
+    def link(self, src, dest):
+        if os.path.exists(dest) and os.path.realpath(dest) != os.path.realpath(src):
+            raise RuntimeError(f"{dest} already exists and is not this build. Remove it first.")
+        if os.path.exists(dest):
+            return
+        if IS_WIN:
+            ok = subprocess.run(["cmd", "/c", "mklink", "/J", dest, src], capture_output=True, text=True,
+                                creationflags=NO_WINDOW).returncode == 0
+        else:
+            try:
+                os.symlink(src, dest, target_is_directory=True)
+                ok = True
+            except OSError:
+                ok = False
+        if not ok:
+            shutil.copytree(src, dest)
 
     STEPS = [("source", step_source), ("occupancy", step_occupancy), ("first pass", step_first_pass),
-             ("hd textures", step_hd), ("atlases", step_atlases), ("convert", step_convert),
+             ("hd textures", step_hd), ("atlases", step_atlases), ("props", step_props), ("convert", step_convert),
              ("roads", step_roads), ("facades", step_facades), ("aerial", step_aerial), ("level", step_level), ("install", step_install)]
 
     def build(self, only=None):
@@ -537,14 +596,17 @@ def main():
     ap.add_argument("--jobs", type=int, default=DEFAULTS["jobs"])
     ap.add_argument("--no-hd", action="store_true")
     ap.add_argument("--no-upscale", action="store_true")
-    ap.add_argument("--small-prop-collision", action="store_true")
+    ap.add_argument("--small-prop-collision", action="store_true", help="same as --props solid")
+    ap.add_argument("--props", choices=PROP_MODES, default=None,
+                    help="small street props: solid, passthrough, or moveable near you: physics1 (default) "
+                         "(bollards, cones), physics2 (also small lamp posts, railings), physics3 (everything)")
     ap.add_argument("--no-stingers", action="store_true")
     ap.add_argument("--no-roadblocks", action="store_true")
     ap.add_argument("--no-backdrop-cleanup", action="store_true")
     ap.add_argument("--no-install", action="store_true")
     a = ap.parse_args()
     opts = {"source": a.source, "pack": a.pack, "blender": a.blender, "beamng": a.beamng, "jobs": a.jobs,
-            "hd": not a.no_hd, "upscale_rest": not a.no_upscale, "small_prop_collision": a.small_prop_collision,
+            "hd": not a.no_hd, "upscale_rest": not a.no_upscale, "prop_mode": a.props or ("solid" if a.small_prop_collision else "physics1"),
             "stingers": not a.no_stingers, "roadblocks": not a.no_roadblocks, "backdrop_cleanup": not a.no_backdrop_cleanup, "install": not a.no_install and bool(a.beamng)}
 
     def prog(step, d, t):
