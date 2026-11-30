@@ -60,6 +60,28 @@ Roads with a central reservation work best as two one-way carriageways. The trac
 
 Once `ai_roads.json` exists, every build uses it instead of the shipped network. If a later version ships a better network, the editor's *Start again from the shipped network* button swaps your copy for it. *Start again from the traced network* does the same with the raw trace. Undo brings yours back until you close the page. You can also run the editor on its own with `python tools/road_editor.py`.
 
+### London traffic
+
+With BeamNG's traffic switched on, the map makes it look like London (only on this map):
+
+- **Black cabs** make up about 15% of the traffic and are the only taxis. BeamNG's own taxis are swapped for them, and cabs stay black.
+- **Buses:** one red Routemaster or Metroline bus, or two in heavier traffic.
+- **Busier streets:** with the traffic amount on Auto, you get 2.5 times the usual number of cars (up to 24). Cars that drive out of sight come back sooner and closer to you, so the streets stay busy without simulating more cars.
+
+The cabs and buses come from vehicle mods you install yourself. Each part works with whichever of these you have, and does nothing without them:
+
+- black cabs: *London Taxi 1996* (`www_thegy6place_london_taxi_1996`);
+- Routemasters: the *Routemaster series* (`jonnycuba_aec_routemaster`);
+- Metroline buses: the *Hirochi Aero* bus (`JAero_NSB`) with GBorge98's *TfL skin pack*.
+
+To change the shares or the vehicle lists, edit `tools/mod/lua/ge/extensions/getawayLondon/traffic.lua`. The next build copies it into the map. If traffic stutters, turn on BeamNG's simplified traffic vehicles; the cabs and buses keep their full models.
+
+### Bus routes
+
+The map has London bus routes for BeamNG's bus mode: route 7 (Marble Arch – Holborn along Oxford Street), route 15 (Trafalgar Square – St Paul's along the Strand and Fleet Street) and route 9 (Hyde Park Corner – Parliament Square along Piccadilly and past Trafalgar Square). In freeroam they're Bus Route missions: drive to the start marker, or pick one from the missions list. Each route runs both ways.
+
+Routes live in `tools/bus_routes.json`. Each route lists the points it drives through (`via`) and its stops (`stops`, plus `return_stops` for the way back), as world coordinates like the road editor's. The path between points follows the AI road network, so it keeps to one-way streets and the correct side of divided roads. Each stop snaps onto that path and moves into the kerb lane on the left. To get a stop every 400 m automatically, leave out `stops`. Change the bus with `vehicle` (default `citybus`). Run `python -I tools/bus_routes.py --preview` to list the stops and draw `build/bus_routes.png`, then press **Apply road edits** (or rebuild) to put the changes in the map.
+
 ### Night
 
 At dusk BeamNG switches on the map's night lighting, and switches it off again at dawn:

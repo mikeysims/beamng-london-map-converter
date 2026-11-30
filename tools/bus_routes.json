@@ -1,0 +1,442 @@
+{
+ "spacing": 400,
+ "vehicle": {
+  "model": "citybus",
+  "config": "base"
+ },
+ "routes": [
+  {
+   "id": "7",
+   "name": "Marble Arch - Holborn",
+   "colour": "#d42a1e",
+   "via": [
+    [
+     -1651,
+     -45
+    ],
+    [
+     -535,
+     243
+    ],
+    [
+     346,
+     396
+    ],
+    [
+     1022,
+     543
+    ]
+   ],
+   "stops": [
+    {
+     "name": "Marble Arch",
+     "at": [
+      -1552.2,
+      10.0
+     ]
+    },
+    {
+     "name": "Selfridges",
+     "at": [
+      -1256.0,
+      64.6
+     ]
+    },
+    {
+     "name": "Bond Street",
+     "at": [
+      -920.4,
+      131.4
+     ]
+    },
+    {
+     "name": "Oxford Circus",
+     "at": [
+      -570.0,
+      211.3
+     ]
+    },
+    {
+     "name": "Great Titchfield Street",
+     "at": [
+      -190.6,
+      289.2
+     ]
+    },
+    {
+     "name": "Tottenham Court Road",
+     "at": [
+      304.3,
+      376.7
+     ]
+    },
+    {
+     "name": "Bloomsbury Street",
+     "at": [
+      610.5,
+      451.8
+     ]
+    },
+    {
+     "name": "Holborn",
+     "at": [
+      923.3,
+      505.5
+     ]
+    }
+   ],
+   "directions": [
+    "Holborn",
+    "Marble Arch"
+   ],
+   "return_stops": [
+    {
+     "name": "Holborn",
+     "at": [
+      913.7,
+      502.9
+     ]
+    },
+    {
+     "name": "Bloomsbury Street",
+     "at": [
+      645.0,
+      459.0
+     ]
+    },
+    {
+     "name": "Tottenham Court Road",
+     "at": [
+      405.8,
+      396.8
+     ]
+    },
+    {
+     "name": "Great Titchfield Street",
+     "at": [
+      -190.6,
+      289.2
+     ]
+    },
+    {
+     "name": "Oxford Circus",
+     "at": [
+      -492.0,
+      227.5
+     ]
+    },
+    {
+     "name": "Bond Street",
+     "at": [
+      -920.4,
+      131.4
+     ]
+    },
+    {
+     "name": "Selfridges",
+     "at": [
+      -1256.0,
+      64.6
+     ]
+    },
+    {
+     "name": "Marble Arch",
+     "at": [
+      -1562.0,
+      8.0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "15",
+   "name": "Trafalgar Square - St Paul's",
+   "colour": "#1e6fd4",
+   "via": [
+    [
+     522,
+     -588
+    ],
+    [
+     1212,
+     -74
+    ],
+    [
+     2108,
+     161
+    ],
+    [
+     2519,
+     190
+    ]
+   ],
+   "stops": [
+    {
+     "name": "Trafalgar Square",
+     "at": [
+      456.4,
+      -578.0
+     ]
+    },
+    {
+     "name": "Charing Cross",
+     "at": [
+      507.2,
+      -497.2
+     ]
+    },
+    {
+     "name": "Savoy Street",
+     "at": [
+      873.2,
+      -319.9
+     ]
+    },
+    {
+     "name": "Aldwych",
+     "at": [
+      1224.2,
+      -89.9
+     ]
+    },
+    {
+     "name": "Royal Courts of Justice",
+     "at": [
+      1444.5,
+      50.1
+     ]
+    },
+    {
+     "name": "Fleet Street",
+     "at": [
+      1772.0,
+      157.6
+     ]
+    },
+    {
+     "name": "Ludgate Circus",
+     "at": [
+      2067.5,
+      173.1
+     ]
+    },
+    {
+     "name": "St Paul's Cathedral",
+     "at": [
+      2429.5,
+      119.5
+     ]
+    }
+   ],
+   "directions": [
+    "St Paul's",
+    "Trafalgar Square"
+   ],
+   "return_stops": [
+    {
+     "name": "St Paul's Cathedral",
+     "at": [
+      2415.9,
+      132.8
+     ]
+    },
+    {
+     "name": "Ludgate Circus",
+     "at": [
+      2147.5,
+      173.9
+     ]
+    },
+    {
+     "name": "Fleet Street",
+     "at": [
+      1816.9,
+      167.9
+     ]
+    },
+    {
+     "name": "Royal Courts of Justice",
+     "at": [
+      1438.7,
+      47.8
+     ]
+    },
+    {
+     "name": "Aldwych",
+     "at": [
+      1227.8,
+      -93.0
+     ]
+    },
+    {
+     "name": "Savoy Street",
+     "at": [
+      943.9,
+      -283.3
+     ]
+    },
+    {
+     "name": "Charing Cross",
+     "at": [
+      669.6,
+      -500.4
+     ]
+    },
+    {
+     "name": "Trafalgar Square",
+     "at": [
+      590.8,
+      -568.4
+     ]
+    }
+   ]
+  },
+  {
+   "id": "9",
+   "name": "Hyde Park Corner - Parliament Square",
+   "colour": "#2aa84a",
+   "via": [
+    [
+     -1122,
+     -1161
+    ],
+    [
+     -383,
+     -626
+    ],
+    [
+     52,
+     -332
+    ],
+    [
+     522,
+     -588
+    ],
+    [
+     610,
+     -1366
+    ]
+   ],
+   "stops": [
+    {
+     "name": "Hyde Park Corner",
+     "at": [
+      -1047.0,
+      -1114.5
+     ]
+    },
+    {
+     "name": "Green Park",
+     "at": [
+      -651.3,
+      -829.5
+     ]
+    },
+    {
+     "name": "Piccadilly",
+     "at": [
+      -237.6,
+      -522.7
+     ]
+    },
+    {
+     "name": "Piccadilly Circus",
+     "at": [
+      33.4,
+      -354.3
+     ]
+    },
+    {
+     "name": "Haymarket",
+     "at": [
+      311.0,
+      -586.3
+     ]
+    },
+    {
+     "name": "Trafalgar Square",
+     "at": [
+      569.6,
+      -580.6
+     ]
+    },
+    {
+     "name": "Horse Guards Road",
+     "at": [
+      350.5,
+      -819.0
+     ]
+    },
+    {
+     "name": "Parliament Square",
+     "at": [
+      507.6,
+      -1312.3
+     ]
+    }
+   ],
+   "directions": [
+    "Parliament Square",
+    "Hyde Park Corner"
+   ],
+   "return_stops": [
+    {
+     "name": "Parliament Square",
+     "at": [
+      649.2,
+      -1260.9
+     ]
+    },
+    {
+     "name": "Whitehall",
+     "at": [
+      644.4,
+      -1011.4
+     ]
+    },
+    {
+     "name": "Charing Cross",
+     "at": [
+      547.9,
+      -665.4
+     ]
+    },
+    {
+     "name": "Lower Regent Street",
+     "at": [
+      176.4,
+      -627.9
+     ]
+    },
+    {
+     "name": "Piccadilly Circus",
+     "at": [
+      38.7,
+      -345.8
+     ]
+    },
+    {
+     "name": "Piccadilly",
+     "at": [
+      -237.6,
+      -522.7
+     ]
+    },
+    {
+     "name": "Green Park",
+     "at": [
+      -651.3,
+      -829.5
+     ]
+    },
+    {
+     "name": "Hyde Park Corner",
+     "at": [
+      -1127.3,
+      -1257.8
+     ]
+    }
+   ]
+  }
+ ]
+}

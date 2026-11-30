@@ -295,7 +295,7 @@ def pid(s):
 write_items([], [{"name": "MissionGroup", "class": "SimGroup", "persistentId": pid("mg"), "enabled": "1"}])
 write_items(["MissionGroup"], [
     {"name": g, "class": "SimGroup", "persistentId": pid(g), "__parent": "MissionGroup"}
-    for g in ("sky_and_sun", "PlayerDropPoints", "ground", "water", "City", "AIRoads", "NightLights")])
+    for g in ("sky_and_sun", "PlayerDropPoints", "ground", "water", "City", "AIRoads", "NightLights", "BusStops")])
 write_items(["MissionGroup", "water"], [
     {"name": "thames", "class": "WaterPlane", "persistentId": pid("thames"), "__parent": "water",
      "position": [0, 0, WATER_Z], "baseColor": [62, 74, 58, 255], "underwaterColor": [60, 72, 55, 240],
@@ -321,6 +321,14 @@ write_items(["MissionGroup", "AIRoads"], [
           "textureLength": 5, "renderPriority": 10}, **ai_roads.decal_props(r))
     for i, r in enumerate(roads)])
 print("ai roads", len(roads), "from", {"edited": "your road editor edits", "default": "the shipped hand-corrected network"}.get(road_src, "the traced network"))
+
+# Bus routes (tools/bus_routes.json, laid out by tools/bus_routes.py): stop triggers, buslines and
+# the bus scenario BeamNG's bus mode needs; they show up as Bus Route missions in freeroam.
+import bus_routes
+bus_plans = bus_routes.plan(roads)
+write_items(["MissionGroup", "BusStops"], bus_routes.write_level(
+    LDIR, bus_plans, sh, pid, LEVEL, os.path.join(LDIR, "getaway_london_preview.png")))
+print("bus routes", len(bus_plans), "(both directions),", sum(len(p["stops"]) for p in bus_plans), "stops")
 
 # Night lighting (tools/night_lights.py): lamps, beacons, signals and shop-window glow, all tagged
 # nightLight so BeamNG switches them on at dusk and off at dawn.
@@ -388,6 +396,15 @@ info = {
         {"translationId": f"{k} side", "objectname": f"spawn_{k.lower()}", "preview": "getaway_london_preview.png"} for k in extra],
 }
 json.dump(info, open(os.path.join(LDIR, "info.json"), "w"), indent=2)
+
+# ------------------------------------------------------------------ game scripts
+# tools/mod holds the mod's own Lua (London taxis in the AI traffic); copied as-is into the mod
+MODSRC = os.path.join(ROOT, "tools", "mod")
+for d, _, fs in os.walk(MODSRC):
+    for f in fs:
+        dst = os.path.join(ROOT, "build", LEVEL, os.path.relpath(os.path.join(d, f), MODSRC))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(os.path.join(d, f), dst)
 
 tris = sum(m["visual_tris"] for m in metas)
 print("offset", OFFSET, "size", SIZE, "extra spawns", extra)
